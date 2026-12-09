@@ -65,7 +65,9 @@ local chat={}; Chat={AddMessage=function(m) chat[#chat+1]=m end}
 Plugin={urls={home={},scratch={}},HasPermission=function(p) assert(p==1); return allowed end}
 log=function(line) logs[#logs+1]=line end
 GameState={GAME=30}
-Player={IsAvailable=function() return true end,GetEntity=function() return {displayName=who,isValid=valid,coordGrid={mapSquareX=53,mapSquareZ=45,level=0}} end,
+-- The player's map square; tests move it to cross chunk borders.
+local sq={x=53,z=45}
+Player={IsAvailable=function() return true end,GetEntity=function() return {displayName=who,isValid=valid,coordGrid={mapSquareX=sq.x,mapSquareZ=sq.z,level=0}} end,
   GetLevelUncapped=function(s) assert(type(s)=='number'); return 10 end,GetXPUncapped=function(s) assert(type(s)=='number'); return 1000 end}
 -- Beta shape: named numeric constants; FromID returns text the Player calls reject.
 SkillType={FromID=function(n) return 'skill'..n end}
@@ -91,8 +93,14 @@ HTTPRequest={new=function(_,path)
 end}
 require('main')
 assert(#logs==0,'a quiet console at start: '..table.concat(logs,' | ')); assert(#windows>=1)
+local function panelWindow()
+  for i=#windows,1,-1 do local t=windows[i].title or ''; if t=='Chunk Picker' or t:find(' · ') or t:find('^Chunk %d') then return windows[i] end end
+end
+local panelCount=0; for _,x in ipairs(windows) do if x.title=='Chunk Picker' then panelCount=panelCount+1 end end
+assert(panelCount==1,'loading while logged in builds the panel once')
 emit('ServerLogic'); local w=windows[#windows]
-assert(w.children[1].content:find('13613')); assert(w.children[5].content:find('Allow web access'))
+assert(w.options.x==16 and w.options.y==40,'the panel opens top-left')
+assert(w.children[1].content=='Chunk 13613',w.children[1].content); assert(w.children[3].content:find('Allow web access'))
 assert(#requests==0)
 w.root:SetPos(400,75); emit('Logic'); assert(values.panelX==400 and values.panelY==75)
 w.root.children[1].action(); emit('Logic'); w=windows[#windows]
@@ -120,6 +128,8 @@ key.content='homekey'; save.action(); assert(values.personalKey=='homekey' and v
 pick('scratch'); assert(values.personalKey=='synthetic' and values.keyOwner=='Alpha' and keyStatus()=='Personal key: saved, ends etic', keyStatus())
 assert(said('Using the key saved for scratch') and values.personalKey_home=='homekey')
 allowed=true; emit('OptionalPermissionChanged',{permissionName='httpAccess',enabled=true})
+-- A saved key before the first answer: calm wording, not "Not connected".
+assert(panelWindow().children[3].content=='Connecting…',panelWindow().children[3].content)
 test.action(); assert(#requests==1 and requests[1].path=='/api/plugin/v1/status')
 requests[1].callback({responseCode=200,data='{"state":"unknown"}'})
 for i=1,100 do emit('Draw',{timeDeltaSecs=0.02}) end
@@ -130,33 +140,46 @@ assert(body.skills.ATTACK and body.quests.finished[1]=='Mock quest')
 assert(#body.diagnostics>10 and #body.diagnostics<=80)
 for _,line in ipairs(body.diagnostics) do assert(#line<=160 and not line:find('synthetic')) end
 local built=false; for _,line in ipairs(body.diagnostics) do if line=='Settings page: built' then built=true end end; assert(built)
-req.callback({responseCode=200,data='{"state":"locked","chunkId":"13613","chunkName":"Nardah","unlockedChunkCount":7,"pickableCount":3,'..
+local nardah='{"state":"locked","chunkId":"13613","chunkName":"Nardah","unlockedChunkCount":7,"pickableCount":3,'..
   '"partners":[{"name":"Pat<b>","chunkId":"12850","chunkName":"Lumbridge","seenAt":"x"}],'..
   '"pendingRoll":[{"chunkId":"12593","chunkName":"Draynor"},{"chunkId":"12594","chunkName":null}],'..
-  '"nearby":[{"chunkId":"13613","state":"locked"},{"chunkId":"13614","state":"unlocked"}]}'})
+  '"nearby":[{"chunkId":"13613","state":"locked"},{"chunkId":"13614","state":"unlocked"},{"chunkId":"13612","state":"available"}]}'
+req.callback({responseCode=200,data=nardah})
 emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); w=windows[#windows]
-assert(w.children[1].content:find('Nardah')); assert(w.children[2].content:find("You're in a locked chunk"))
-assert(w.children[3].content=='7 unlocked · 3 can be picked next')
-assert(w.children[4].content=='Patb: Lumbridge (12850); Roll waiting: Draynor or 12594',w.children[4].content)
-assert(w.children[2].rgba==0xFF7878FF)
+assert(w.children[1].content=='Nardah · Locked',w.children[1].content)
+assert(w.children[2].content=='7 unlocked · 3 rollable',w.children[2].content)
+-- The roll comes before partners, and a healthy connection adds nothing.
+assert(w.children[3].content=='Roll waiting: Draynor or Chunk 12594; Patb: Lumbridge',w.children[3].content)
+assert(w.children[1].rgba==0xFF3B30FF,'the palette red the world shading uses')
 emit('Draw',{timeDeltaSecs=60}); emit('ServerLogic')
 local shape=shapes['chunk-picker-shading-1']; assert(shape and shape.visible and #shape.data.positions>0)
 local wall=false
 for name,s in pairs(shapes) do if name:find('^chunk%-picker%-shading%-%d+$') and s.visible and s.data.tris then wall=true end end
 assert(wall) -- Nardah locked beside an unlocked chunk: a wall on their shared edge
--- Walking into a locked chunk shows a banner once, which clears itself.
-local function banners() local n,last=0,nil
-  for _,b in ipairs(windows) do if b.title=='Locked chunk' then n=n+1; last=b end end; return n,last
+-- Toasts: logging in inside a locked chunk stays quiet; a waiting roll shows at once.
+local function toasts(title) local n,last=0,nil
+  for _,b in ipairs(windows) do if b.title==title then n=n+1; last=b end end; return n,last
 end
-local function rollBanner() for _,b in ipairs(windows) do if b.title=='Roll waiting' then return b end end end
-local n,banner=banners(); assert(n==1 and not banner.destroyed and banner.children[1].content:find('Nardah'))
-assert(not rollBanner(),'the roll banner waits for the locked one')
-emit('Draw',{timeDeltaSecs=2}); emit('ServerLogic'); assert(banners()==1 and not banner.destroyed)
-emit('Draw',{timeDeltaSecs=4}); emit('ServerLogic'); assert(banner.destroyed and banners()==1) -- no repeat while still inside
-local roll=rollBanner(); assert(roll and not roll.destroyed and roll.children[1].content:find('Draynor or chunk 12594'))
--- Banners only: nothing goes to the chatbox.
+assert(toasts('Locked chunk')==0,'no locked toast at login')
+local _,roll=toasts('Roll waiting')
+assert(roll and not roll.destroyed and roll.children[1].content=='Choose Draynor or Chunk 12594 in the picker',roll and roll.children[1].content)
+-- Crossing a border flips the panel on the same tick from `nearby`: no "Checking…" while the
+-- next report travels, and the status still names Nardah.
+sq.z=46; emit('ServerLogic'); w=panelWindow()
+assert(w.children[1].content=='Chunk 13614 · Unlocked' and w.children[1].rgba==0x75D87AFF,w.children[1].content)
+sq.z=44; emit('ServerLogic'); assert(w.children[1].content=='Chunk 13612 · Locked · rollable next',w.children[1].content)
+local _,crossed=toasts('Locked chunk')
+assert(crossed and crossed.children[1].content=='Chunk 13612 is locked · rollable next','unlocked -> locked toasts on the same tick')
+assert(roll.destroyed,'the newer toast replaces the roll toast')
+sq.z=45; emit('ServerLogic'); assert(w.children[1].content=='Nardah · Locked' and toasts('Locked chunk')==1,'locked -> locked stays quiet')
+-- A long teleport outside the 5x5 block waits for the picker's answer.
+sq.x=60; emit('ServerLogic'); assert(w.children[1].content=='Chunk 15405 · Checking…',w.children[1].content); sq.x=53; emit('ServerLogic')
+emit('Draw',{timeDeltaSecs=2}); emit('ServerLogic'); assert(not crossed.destroyed)
+emit('Draw',{timeDeltaSecs=4}); emit('ServerLogic'); assert(crossed.destroyed and toasts('Locked chunk')==1) -- no repeat while still inside
+emit('Draw',{timeDeltaSecs=6}); emit('ServerLogic'); assert(toasts('Roll waiting')==1) -- once per waiting roll
+-- Toasts only: nothing goes to the chatbox.
 assert(#chat==0,table.concat(chat,' | '))
-emit('Draw',{timeDeltaSecs=6}); emit('ServerLogic'); assert(roll.destroyed and rollBanner()==roll) -- once per waiting roll
+
 settings.checkboxes.options.onChange(nil,nil,'shadeChunks',false); assert(values.shadeChunks==false and not shape.visible)
 settings.checkboxes.options.onChange(nil,nil,'shadeChunks',true); assert(shape.visible)
 for _,c in ipairs(settings.children) do if c.content=='Thick' then c.action() end end
@@ -205,25 +228,38 @@ allowed=false; emit('OptionalPermissionChanged',{permissionName='httpAccess',ena
 req.callback({responseCode=200,data='{"state":"unlocked","chunkId":"13613"}'})
 forget.action(); assert(values.personalKey==nil and values.keyOwner==nil); assert(keyStatus()=='Personal key: not saved', keyStatus())
 assert(values.personalKey_home=='homekey') -- Forget leaves the other server's key
-emit('ContentLayerReady',{component=root}); assert(views[#views].children[1].content=='Diagnostics')
--- The console stays quiet until the player asks: Copy to console prints the diagnostics.
+-- The ribbon opens on the Home page (no status now, and the forgotten key took the picker's
+-- chunk names with it); Diagnostics replaces it on the next tick.
+emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+emit('ContentLayerReady',{component=root}); local homeView=views[#views]
+assert(homeView.children[1].content=='Chunk Picker' and homeView.children[2].content=='Chunk 13613',tostring(homeView.children[2].content)..' | '..tostring(homeView.children[1].content))
+for _,c in ipairs(homeView.children) do if c.content=='Diagnostics' then c.action() end end
+emit('Logic'); assert(homeView.destroyed and views[#views].children[1].content=='Diagnostics')
+-- The console stays quiet until the player asks: Print to console prints the diagnostics.
 local logged=#logs
-for _,c in ipairs(views[#views].children) do if c.content=='Copy to console' then c.action() end end
-assert(#logs>logged+20,'Copy to console prints the diagnostic lines')
+for _,c in ipairs(views[#views].children) do if c.content=='Print to console' then c.action() end end
+assert(#logs>logged+20,'Print to console prints the diagnostic lines')
 local keysLine
 for _,c in ipairs(views[#views].children) do
   local text=c.content or ''; assert(not text:find('homekey') and not text:find('synthetic'),'a key value in diagnostics')
   if text:find('^Keys by server:') then keysLine=text end
 end
 assert(keysLine=='Keys by server: home=set, scratch=not set',keysLine)
-local function panelWindow()
-  for i=#windows,1,-1 do local t=windows[i].title or ''; if t=='Chunk Picker' or t:find(' · ') then return windows[i] end end
-end
-local old=panelWindow(); root=component(nil,{width=800,height=600}); emit('WindowSizeChanged'); assert(old.destroyed)
+-- Hiding the panel from Settings while Home is open relabels Home's button on the next tick.
+local function homeLabel(label) for _,c in ipairs(views[#views].children) do if c.content==label then return c end end end
+for _,c in ipairs(views[#views].children) do if c.content=='Back' then c.action() end end; emit('Logic')
+assert(homeLabel('Hide panel'),'back on Home')
+checkbox('showPanel').options.onChange(nil,nil,'showPanel',false); emit('Logic')
+assert(homeLabel('Show panel') and not homeLabel('Hide panel'),'the label follows Settings')
+checkbox('showPanel').options.onChange(nil,nil,'showPanel',true); emit('Logic'); assert(homeLabel('Hide panel'))
+-- A smaller client window moves the panel back on screen in place, without rebuilding it.
+local old=panelWindow(); old.root:SetPos(1200,700); root=component(nil,{width=800,height=600}); emit('WindowSizeChanged')
+assert(not old.destroyed and panelWindow()==old and old.root.x==800-old.root.width and values.panelX==old.root.x)
 emit('GameStateChanged',{newState=37}); assert(panelWindow().destroyed)
 emit('GameStateChanged',{newState=30}); assert(not panelWindow().destroyed)
 -- Edge resize: the panel rebuilds at a size that has held for a second, and keeps it.
-local pw=panelWindow(); assert(pw.options.resizable and pw.options.width==330 and pw.options.height==270)
+local panelModule=require('panel')
+local pw=panelWindow(); assert(pw.options.resizable and pw.options.width==panelModule.WIDTH and pw.options.height==panelModule.HEIGHT)
 pw.root:SetSize(420,300)
 emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); assert(panelWindow()==pw)
 emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); local bigger=panelWindow()
@@ -280,19 +316,23 @@ last().callback({responseCode=200,data='{"v":1,"ready":true,"stale":false,"state
   '"done":{"here":[],"all":[{"id":"d1","label":"Cook shrimp","category":"Cooking","level":1,"done":true,"doneAt":"2026-11-18T12:00:00Z"}],"hereCount":0,"allCount":1,"hereKnown":true}}'})
 local reports=#requests
 emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); tw=tasksWindow()
-assert(tw.title=='Chunk tasks: here' and tw.children[6].content=='Here: 1 task',tw.children[6].content)
-assert(tw.children[7].content=='Skills · Mine copper (5)' and tw.children[8].content=='')
-tw.children[5].action(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
-assert(tw.title=='Chunk tasks: recent done' and values.tasksView=='done' and tw.children[6].content=='Recent done: 1' and tw.children[7].content=='Cooking · Cook shrimp (1)',tw.children[6].content)
-tw.children[2].action(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
-assert(tw.title=='Chunk tasks: all active' and values.tasksView=='all' and tw.children[8].content=='Extra · Visit Nardah')
+-- View row, count line, status line, then the rows (no pager for one page).
+assert(tw.children[1].content=='• Here' and tw.children[2].content=='All' and tw.children[3].content=='Completed')
+assert(tw.title=='Chunk tasks: here' and tw.children[4].content=='Here: 1 task',tw.children[4].content)
+assert(tw.children[6].content=='[5] Skills · Mine copper' and tw.children[7].content=='')
+-- A click redraws on the very next client tick, with no time passing.
+tw.children[3].action(); emit('Logic'); tw=tasksWindow()
+assert(tw.title=='Chunk tasks: completed' and values.tasksView=='done' and tw.children[3].content=='• Completed')
+assert(tw.children[4].content=='Completed (7 days): 1' and tw.children[6].content=='[1] Cooking · Cook shrimp',tw.children[4].content)
+tw.children[2].action(); emit('Logic'); tw=tasksWindow()
+assert(tw.title=='Chunk tasks: all active' and values.tasksView=='all' and tw.children[7].content=='Extra · Visit Nardah')
 -- Edge resize: a taller window shows more rows, a wider one more of each label; both are kept.
-assert(tw.options.resizable and #tw.children==6+tasks.ROWS)
+assert(tw.options.resizable and #tw.children==5+tasks.ROWS)
 tw.root:SetSize(520,tasks.CHROME+20*tasks.ROW)
 emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); assert(tasksWindow()==tw)
 emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); local tall=tasksWindow()
-assert(tall~=tw and tw.destroyed and tall.options.width==520 and #tall.children==6+20,#tall.children)
-assert(values.tasksW==520 and values.tasksH==tasks.CHROME+20*tasks.ROW and tall.children[8].content=='Extra · Visit Nardah')
+assert(tall~=tw and tw.destroyed and tall.options.width==520 and #tall.children==5+20,#tall.children)
+assert(values.tasksW==520 and values.tasksH==tasks.CHROME+20*tasks.ROW and tall.children[7].content=='Extra · Visit Nardah')
 assert(tasks.rowsFor(0)==tasks.MIN_ROWS and tasks.rowsFor(5000)==tasks.MAX_ROWS)
 tw=tall
 -- A picker that pages: More past the rows held asks for them with ?from= at once.
@@ -315,22 +355,29 @@ local function taskAsk()
   end
   error('the window never asked for its tasks')
 end
-local function press(n,button) for _=1,n do tw.children[button].action() end; emit('Draw',{timeDeltaSecs=1.1}); emit('Logic') end
+-- With pages, the pager row sits under the view row: Prev and Next, then count, status, rows.
+local function line(i) return tasksWindow().children[i].content end
+local function press(n,label)
+  for _=1,n do for _,c in ipairs(tasksWindow().children) do if c.content==label then c.action() end end end
+  emit('Logic')
+end
 local ask,steps=taskAsk(); assert(ask.path=='/api/plugin/v1/tasks'); ask.callback(paged(0,124)); emit('Logic')
-assert(tw.children[6].content=='All active: 124 · page 1/7' and tw.children[7].content=='Skills · Task 1',tw.children[6].content)
-press(4,4); assert(tw.children[6].content=='All active: 124 · page 5/7' and tw.children[26].content=='Skills · Task 100')
-press(1,4); assert(tw.children[6].content=='All active: 124 · page 6/7 · loading…' and tw.children[7].content=='',tw.children[6].content)
+assert(line(4)=='Prev' and line(5)=='Next','the pager appears once there are pages')
+assert(line(6)=='All active: 124 · 1 / 7' and line(8)=='Skills · Task 1',line(6))
+press(4,'Next'); assert(line(6)=='All active: 124 · 5 / 7' and line(27)=='Skills · Task 100')
+press(1,'Next'); assert(line(6)=='All active: 124 · 6 / 7' and line(7)=='loading…' and line(8)=='',line(6))
 ask,steps=taskAsk(); assert(ask.path=='/api/plugin/v1/tasks?from=100' and steps<=2,ask.path..' '..steps)
 ask.callback(paged(100,124)); emit('Logic')
-assert(tw.children[7].content=='Skills · Task 101' and tw.children[26].content=='Skills · Task 120')
-press(1,4); assert(tw.children[6].content=='All active: 124 · page 7/7' and tw.children[10].content=='Skills · Task 124' and tw.children[11].content=='')
--- Back past the rows held asks for the rows ending at that page.
-press(2,3); ask=taskAsk(); assert(ask.path=='/api/plugin/v1/tasks',ask.path); ask.callback(paged(0,124)); emit('Logic')
-assert(tw.children[6].content=='All active: 124 · page 5/7' and tw.children[7].content=='Skills · Task 81')
+assert(line(8)=='Skills · Task 101' and line(27)=='Skills · Task 120')
+press(1,'Next'); assert(line(6)=='All active: 124 · 7 / 7' and line(11)=='Skills · Task 124' and line(12)=='')
+press(1,'Next'); assert(line(6)=='All active: 124 · 7 / 7','Next stops at the last page')
+-- Prev past the rows held asks for the rows ending at that page.
+press(2,'Prev'); ask=taskAsk(); assert(ask.path=='/api/plugin/v1/tasks',ask.path); ask.callback(paged(0,124)); emit('Logic')
+assert(line(6)=='All active: 124 · 5 / 7' and line(8)=='Skills · Task 81')
 -- A refused ?from= (older picker, or a client that drops the query) falls back to the first 100.
-press(1,4); ask=taskAsk(); assert(ask.path=='/api/plugin/v1/tasks?from=100'); ask.callback({responseCode=400,data='{"message":"no"}'})
+press(1,'Next'); ask=taskAsk(); assert(ask.path=='/api/plugin/v1/tasks?from=100'); ask.callback({responseCode=400,data='{"message":"no"}'})
 ask=taskAsk(); assert(ask.path=='/api/plugin/v1/tasks',ask.path); ask.callback(paged(0,124)); emit('Logic')
-assert(tw.children[6].content=='All active: 124 · page 5/5 · first 100',tw.children[6].content)
+assert(line(6)=='All active: 124 · 5 / 5' and line(7)=='showing the first 100',line(6))
 reports=#requests
 -- No new request inside the refresh interval; a picker without the route never blocks reports.
 emit('ServerLogic'); assert(#requests==reports)
@@ -338,7 +385,7 @@ emit('Draw',{timeDeltaSecs=16}); emit('ServerLogic')
 if last().path=='/api/plugin/v1/report' then last().callback({responseCode=200,data='{"state":"locked","chunkId":"13613"}'}); emit('Draw',{timeDeltaSecs=1.1}); emit('ServerLogic') end
 assert(last().path=='/api/plugin/v1/tasks'); last().callback({responseCode=401,data='{"message":"no"}'})
 emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
-assert(tw.children[6].content:find('no in%-game task list'),tw.children[6].content)
+assert(line(7):find('no in%-game task list'),line(7))
 local count=#requests; emit('Draw',{timeDeltaSecs=20}); emit('ServerLogic')
 assert(#requests==count or last().path=='/api/plugin/v1/report','a refused task list waits five minutes')
 -- Another character on this PC: everything pauses until the key is moved on purpose.
@@ -352,12 +399,19 @@ end
 local function settingsLine(text) for _,c in ipairs(settings.children) do if (c.content or ''):find(text) then return true end end end
 advance(70); local inflight=last()
 who='Bravo'
--- The reply to a request sent before the switch still lands, and nothing follows it.
-inflight.callback({responseCode=200,data='{"state":"locked","chunkId":"13613"}'})
+-- The reply to a request sent before the switch still lands, and nothing follows it. Its
+-- status belongs to the old character: no name from it, and no roll toast.
+local rollsBefore=0; for _,b in ipairs(windows) do if b.title=='Roll waiting' then rollsBefore=rollsBefore+1 end end
+inflight.callback({responseCode=200,data='{"state":"locked","chunkId":"13613","chunkName":"Stale name",'..
+  '"pendingRoll":[{"chunkId":"99","chunkName":"Elsewhere"}]}'})
 quiet(400,'no report or task fetch for another character')
-emit('Logic'); assert(panelWindow().children[5].content:find('another character'),panelWindow().children[5].content)
+emit('Logic'); assert(panelWindow().children[3].content:find('another character'),panelWindow().children[3].content)
+for _,b in ipairs(windows) do if b.title=='Roll waiting' then rollsBefore=rollsBefore-1 end end
+assert(rollsBefore==0,"a paused character's stale status toasts nothing")
+-- Another character forgets the last one's chunk names.
+assert(panelWindow().children[1].content=='Chunk 13613',panelWindow().children[1].content)
 local before=#requests; test.action(); assert(#requests==before)
-who=''; quiet(70,'an empty name waits'); emit('Logic'); assert(panelWindow().children[5].content:find('Waiting for your character'))
+who=''; quiet(70,'an empty name waits'); emit('Logic'); assert(panelWindow().children[3].content:find('Waiting for your character'))
 who,valid='Alpha',false; quiet(70,'an invalid entity waits'); valid=true
 who=nil; click('Use key on this character'); assert(values.keyOwner=='Alpha') -- no name yet: unchanged
 quiet(70,'still paused')
@@ -393,7 +447,7 @@ broken['set:keyOwner']=nil; quiet(70,"the old key is still Charlie's")
 broken['set:personalKey']=true; key.content='second'; save.action(); broken['set:personalKey']=nil
 assert(values.personalKey=='synthetic' and values.keyOwner~='Delta' and settingsLine("Couldn't save the key"))
 quiet(70,'Delta never gets the old key'); who='Charlie'; quiet(70,'nor does Charlie while the save is unfinished')
-emit('Logic'); assert(panelWindow().children[5].content:find('save the key again'),panelWindow().children[5].content)
+emit('Logic'); assert(panelWindow().children[3].content:find('save the key again'),panelWindow().children[3].content)
 who='Delta'; key.content='second'; save.action(); assert(values.personalKey=='second' and values.keyOwner=='Delta')
 sends('a repeated Save works')
 who='Charlie'; broken['set:keyOwner']=nth(2); key.content='third'; save.action(); broken['set:keyOwner']=nil
@@ -549,16 +603,27 @@ values.sendItems=true; assert(#withItems(pump(120,itemPicker))==1,'and back on')
 -- Sync now reads at once and reports from the next tick: here a backpack change the client sent no
 -- event for, then progress with diagnostics. A reading the picker holds isn't sent twice.
 assert(#withItems(pump(30,itemPicker))==0,'no items before the press')
-local function panelButton(label) for _,c in ipairs(panelWindow().children) do if c.content==label then return c end end end
+-- Sync now lives on the Home page (and in Settings), no longer on the panel.
+local function homeButton(label)
+  local function find() for _,c in ipairs(views[#views].children) do if c.content==label then return c end end end
+  if not find() then
+    for _,c in ipairs(views[#views].children) do if c.content=='Back' then c.action() end end
+    emit('Logic')
+  end
+  return find()
+end
+for _,c in ipairs(panelWindow().children) do assert(c.content~='Sync now','Sync now left the panel') end
 invs[93]=container(1215,'Dragon dagger')
-panelButton('Sync now').action(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
-assert(panelWindow().children[5].content=='Syncing…',panelWindow().children[5].content)
+homeButton('Sync now').action(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+assert(panelWindow().children[3].content=='Syncing…',panelWindow().children[3].content)
 local before=#requests; pump(20,itemPicker); got=bodies(before+1)
 assert(got[1].items and got[1].items.backpack[1][2]==1215 and #withItems(got)==1,'the new reading goes first')
 local plainAfter; for i=before+1,#requests do local b=requests[i].body and json.decode(requests[i].body); if b and not b.items and not b.achievements then plainAfter=b end end
 assert(plainAfter and plainAfter.diagnostics and plainAfter.skills,'then progress and diagnostics')
-emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); assert(panelWindow().children[5].content:find('^Synced'),panelWindow().children[5].content)
-panelButton('Sync now').action(); assert(#withItems(pump(30,itemPicker))==0,'a held reading is not sent twice')
+-- Healthy again: the panel says nothing about the connection (no ticking "Synced" counter).
+emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); assert(panelWindow().children[3].content=='',panelWindow().children[3].content)
+click('Sync now'); assert(settingsLine('Syncing now'),'Settings has Sync now too')
+assert(#withItems(pump(30,itemPicker))==0,'a held reading is not sent twice')
 -- A picker that accepts the pouch, belt and bank: they ride in items, and bank parts follow, each alone.
 invs[623]=container(995,'Coins')
 var={VarPlayer={{configName='TOOLBELT_NOOSE_WAND',id=-3008,value=1,isVarBit=true},{configName='TOOLBELT_RAND_KNIFE',id=-3014,value=1,isVarBit=true}}}
@@ -594,11 +659,51 @@ assert(bb.items==nil and bb.skills==nil and bb.diagnostics==nil and bb.achieveme
 assert(#withBank(pump(700,fullPicker))==0,'an acknowledged bank is not sent again')
 -- A picker that forgets the bank (a restart) gets it again; Sync now sends at once.
 bankHeld=nil; local fresh=function(b) local r=fullPicker(b); if not (b and b.bank) then local d=json.decode(r.data); d.bank=nil; r.data=json.encode(d) end; return r end
-panelButton('Sync now').action(); assert(#withBank(pump(30,fresh))==1,'the forgotten bank goes again')
+homeButton('Sync now').action(); assert(#withBank(pump(30,fresh))==1,'the forgotten bank goes again')
 var=nil; invs[95],invs[623]=nil,nil
 config.Inv,Inventory=nil,nil
+-- A refused key ends Sync now at once: its problem shows instead of "Syncing…", and another
+-- press says what is wrong rather than starting again.
+-- A picker that can't be reached during a Sync now says so, rather than "Syncing…".
+homeButton('Sync now').action(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+assert(panelWindow().children[3].content=='Syncing…',panelWindow().children[3].content)
+pump(10,function() return {responseCode=503,data='{}'} end)
+emit('Draw',{timeDeltaSecs=0.5}); emit('Logic')
+assert(panelWindow().children[3].content=="Can't reach the picker; retrying",panelWindow().children[3].content)
+homeButton('Sync now').action(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+pump(20,function() return {responseCode=401,data='{"message":"no"}'} end)
+emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+assert(panelWindow().children[3].content=='Key not accepted; paste a new key in Settings',panelWindow().children[3].content)
+click('Sync now'); assert(settingsLine('Key not accepted'),'Sync now names the refused key')
+emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+assert(panelWindow().children[3].content=='Key not accepted; paste a new key in Settings','still no Syncing…')
+-- A key that needs the player (here: no permission) also comes before Syncing…
+allowed=false; click('Sync now'); assert(settingsLine('Allow web access'),'Sync now names the missing permission')
+allowed=true
+-- A Settings-initiated Sync now updates Settings when a 401 arrives instead of sticking on "Syncing now…".
+emit('GameStateChanged',{newState=10}); emit('GameStateChanged',{newState=30}); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+pump(20,function() return {responseCode=200,data='{"state":"locked","chunkId":"13613"}'} end)
+click('Sync now'); assert(settingsLine('Syncing now'),'Settings shows Syncing now')
+pump(20,function() return {responseCode=401,data='{"message":"no"}'} end)
+emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+assert(settingsLine('Key not accepted'),'Settings updates to key rejection on 401')
+-- A Sync now when location is missing shows the blocking reason instead of "Syncing…".
+emit('GameStateChanged',{newState=10}); emit('GameStateChanged',{newState=30}); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+pump(20,function() return {responseCode=200,data='{"state":"locked","chunkId":"13613"}'} end)
+World.IsRegion=function() return true end; World.GetRegionSourceForCoordGrid=function() return nil end
+emit('Draw',{timeDeltaSecs=1.1}); emit('ServerLogic')
+click('Sync now'); assert(settingsLine('Instance %(location hidden%)'),'Sync now names hidden instance')
+World.IsRegion=function() return false end
+-- A missing Date header (unavailable picker clock) surfaces ahead of Syncing….
+local savedOS=os; os=nil
+emit('GameStateChanged',{newState=10}); emit('GameStateChanged',{newState=30}); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+pump(20,function() return {responseCode=200,data='{"state":"locked","chunkId":"13613"}',header={}} end)
+homeButton('Sync now').action(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+assert(panelWindow().children[3].content=='Picker reply incomplete; retrying',panelWindow().children[3].content)
+os=savedOS
+emit('GameStateChanged',{newState=10}); emit('GameStateChanged',{newState=30}); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
 -- Closing stays closed; logging out and back in keeps it closed.
-tw.options.onClose(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); assert(tw.destroyed and values.tasksWindow==false)
+tw=tasksWindow(); tw.options.onClose(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); assert(tw.destroyed and values.tasksWindow==false)
 -- A Hub build lists one server: no server buttons, and the beta tick starts off.
 Plugin.urls={production={}}; values.server=nil
 emit('SettingsLayerReady',{component=root}); local hub=views[#views]

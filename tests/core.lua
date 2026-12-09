@@ -16,10 +16,19 @@ eq(location.fromGrid({mapSquareX=53,mapSquareZ=45,level=3}).chunk,13613)
 eq(location.fromGrid({mapSquareX=200,mapSquareZ=0,level=0}),nil)
 Player={IsAvailable=function() return true end,GetEntity=function() return {coordGrid={mapSquareX=53,mapSquareZ=45,level=0}} end}
 World={IsRegion=function() return true end,GetRegionSourceForCoordGrid=function() return nil end}
-local p,why=location.read(); eq(p,nil); eq(why,'Instance')
+local p,why=location.read(); eq(p,nil); eq(why,'Instance (location hidden)'); eq(why,location.HIDDEN)
 World.GetRegionSourceForCoordGrid=function() return {mapSquareX=50,mapSquareZ=50,level=1} end
-eq(location.read().chunk,12850); World.GetRegionSourceForCoordGrid=function() error('not mapped') end
-p,why=location.read(); eq(p,nil); eq(why,'Instance')
+-- A mapped instance reports the real chunk, flagged so the panel can say why shading is hidden.
+p=location.read(); eq(p.chunk,12850); eq(p.instance,true); eq(location.signature(p),'50:50:1')
+-- A source the client returns that isn't a world-map square is an unmapped instance too.
+World.GetRegionSourceForCoordGrid=function() return {mapSquareX=-1,mapSquareZ=50,level=0} end
+p,why=location.read(); eq(p,nil); eq(why,location.HIDDEN)
+World.GetRegionSourceForCoordGrid=function() return {} end
+p,why=location.read(); eq(p,nil); eq(why,location.HIDDEN)
+World.GetRegionSourceForCoordGrid=function() error('not mapped') end
+p,why=location.read(); eq(p,nil); eq(why,location.HIDDEN)
+World.GetRegionSourceForCoordGrid=function() return setmetatable({},{__index=function() error('bad field') end}) end
+p,why=location.read(); eq(p,nil); eq(why,location.HIDDEN)
 World.IsRegion=nil; p,why=location.read(); eq(p,nil); eq(why,'Instance check unavailable')
 local sync=require('sync').new(); local pos={x=50,z=50,floor=0}
 sync:observe(pos,0); eq(sync:due(0.99,false),false); assert(sync:due(1,false))
@@ -41,15 +50,15 @@ local giant={snapshot='0123456789abcdef',part=1,parts=1,age=0,rows=json.array()}
 for i=1,1200 do giant.rows[i]=json.array({i,2147483647}) end
 local oversizedBody,_,oversizedWarn=net.build(4,1792411200,{position=pos,bank=giant})
 eq(oversizedBody,nil); assert(oversizedWarn)
--- Panel extra shows up to 4 partners (5-player GIM) and Roll 2 summary when provided.
-local panel=require('panel')
-local extra=panel.extra({
+-- Partner lines name up to 4 partners (5-player GIM); a roll line carries its Roll 2 summary.
+local access=require('access')
+local four={
   partners={{name='P1',chunkId='1',chunkName='A'},{name='P2',chunkId='2',chunkName='B'},
     {name='P3',chunkId='3',chunkName='C'},{name='P4',chunkId='4',chunkName='D'}},
   pendingRoll={{chunkId='12593',chunkName='Draynor',summary={newTasks={skills=2,quests=1,diaries=0,other=0},highlights={'Bank'}}}},
-},true)
-assert(extra:find('P4: D %(4%)'),extra)
-assert(extra:find('Draynor %(%+3 tasks: Bank%)'),extra)
+}
+eq(access.partners(four),'P1: A; P2: B; P3: C; P4: D')
+eq(access.roll(four),'Roll waiting: Draynor (+3 tasks: Bank)')
 local request,callback,clock,created= nil,nil,0,0
 HTTPRequest={new=function(handle,path)
   created=created+1
