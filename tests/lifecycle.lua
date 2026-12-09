@@ -680,6 +680,27 @@ assert(panelWindow().children[3].content=='Key not accepted; paste a new key in 
 -- A key that needs the player (here: no permission) also comes before Syncing…
 allowed=false; click('Sync now'); assert(settingsLine('Allow web access'),'Sync now names the missing permission')
 allowed=true
+-- A Settings-initiated Sync now updates Settings when a 401 arrives instead of sticking on "Syncing now…".
+emit('GameStateChanged',{newState=10}); emit('GameStateChanged',{newState=30}); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+pump(20,function() return {responseCode=200,data='{"state":"locked","chunkId":"13613"}'} end)
+click('Sync now'); assert(settingsLine('Syncing now'),'Settings shows Syncing now')
+pump(20,function() return {responseCode=401,data='{"message":"no"}'} end)
+emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+assert(settingsLine('Key not accepted'),'Settings updates to key rejection on 401')
+-- A Sync now when location is missing shows the blocking reason instead of "Syncing…".
+emit('GameStateChanged',{newState=10}); emit('GameStateChanged',{newState=30}); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+pump(20,function() return {responseCode=200,data='{"state":"locked","chunkId":"13613"}'} end)
+World.IsRegion=function() return true end; World.GetRegionSourceForCoordGrid=function() return nil end
+emit('Draw',{timeDeltaSecs=1.1}); emit('ServerLogic')
+click('Sync now'); assert(settingsLine('Instance %(location hidden%)'),'Sync now names hidden instance')
+World.IsRegion=function() return false end
+-- A missing Date header (unavailable picker clock) surfaces ahead of Syncing….
+local savedOS=os; os=nil
+emit('GameStateChanged',{newState=10}); emit('GameStateChanged',{newState=30}); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+pump(20,function() return {responseCode=200,data='{"state":"locked","chunkId":"13613"}',header={}} end)
+homeButton('Sync now').action(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+assert(panelWindow().children[3].content=='Picker reply incomplete; retrying',panelWindow().children[3].content)
+os=savedOS
 emit('GameStateChanged',{newState=10}); emit('GameStateChanged',{newState=30}); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
 -- Closing stays closed; logging out and back in keeps it closed.
 tw=tasksWindow(); tw.options.onClose(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); assert(tw.destroyed and values.tasksWindow==false)

@@ -126,7 +126,7 @@ local function connection()
   return handle, key
 end
 -- A Sync now is in progress until the next ordinary report lands (or the connection fails).
-local syncing = false
+local syncing, syncNotify = false, nil
 -- The server and character the cached names and seen rolls belong to.
 local pickerServer, pickerCharacter = nil, nil
 -- Another server, key or character: what the last picker said (chunk names, rolls already
@@ -149,6 +149,7 @@ local function changed()
   net:reset()
   sync:reset()
   syncing = false
+  syncNotify = nil
   -- Resend progress after reconnect/server/world changes; leave its review to the picker.
   if playing then
     progress:reset()
@@ -171,14 +172,16 @@ local lastDiagnostics = nil  -- when diagnostics last reached the picker
 local syncNowAt = -1000      -- the last Sync now press that counted
 -- Returns a short line for whoever pressed it (Settings shows it; Home shows "Syncing…").
 -- A connection that can't send says what it needs instead of "Syncing…".
-local function syncNow()
+local function syncNow(notify)
   if not playing then return "Log in to sync" end
   local _, _, message = connection()
   if message then return message end
   if net.blocked then return "Key not accepted; paste a new key in Settings" end
+  if not position then return reason or "Waiting for location" end
   if now - syncNowAt < SYNC_NOW_GAP then return "Already syncing; try again in a few seconds" end
   syncNowAt = now
   syncing = true
+  syncNotify = type(notify) == "function" and notify or nil
   progress:reset()
   progress:login(now)
   achievements:readNow(now)
@@ -322,9 +325,14 @@ local function connectionLines(message)
   if playing and not net.status and net.failures > 0 then
     return net.message:find("slow down") and "Picker is busy; retrying soon" or "Can't reach the picker; retrying", nil
   end
-  if syncing then return nil, "Syncing…" end
+  if playing and net.message:find("unavailable") then
+    return "Picker reply incomplete; retrying", nil
+  end
+  if syncing then
+    if not position then return reason or "Waiting for location", nil end
+    return nil, "Syncing…"
+  end
   if net.status or not playing then return nil, nil end
-  if net.message:find("unavailable") then return "Picker reply incomplete; retrying", nil end
   -- A key is saved and the first answer is on its way.
   return nil, "Connecting…"
 end
@@ -338,7 +346,14 @@ end
 local function render()
   local _, _, message = connection()
   -- A blocked connection or one that needs the player ends a Sync now; its problem shows.
-  if message or net.blocked then syncing = false end
+  if message or net.blocked then
+    syncing = false
+    if syncNotify then
+      local fn = syncNotify
+      syncNotify = nil
+      pcall(fn, message or "Key not accepted; paste a new key in Settings")
+    end
+  end
   -- Only a connection that may send is trusted: a paused character's status names nothing.
   if not message then
     chunkNames:remember(net.status)
@@ -495,11 +510,23 @@ local function onReply(choice, reported, ok, payload, status, code)
     if not choice.standalone then
       syncing = false
       sync:force(false)
+      if syncNotify then
+        local fn = syncNotify
+        syncNotify = nil
+        pcall(fn, "Synced")
+      end
     end
     return
   end
   -- A refused key ends a Sync now at once, so its problem shows instead of "Syncing…".
-  if code == 401 then syncing = false end
+  if code == 401 then
+    syncing = false
+    if syncNotify then
+      local fn = syncNotify
+      syncNotify = nil
+      pcall(fn, "Key not accepted; paste a new key in Settings")
+    end
+  end
   -- A refused standalone part backs off that sender; ordinary reports just retry.
   if not REFUSED[code] or not payload then return end
   for _, entry in ipairs(STANDALONE) do
@@ -568,7 +595,7 @@ subscribe("ServerLogic", function()
   -- and only from a connection that may send (never a paused character's last status).
   local status = not message and net.status or nil
   chunkNames:remember(status)
-  warning:update(access.resolve(position, status, chunkNames), now)
+  warning:update(access.resolve(position, status, chunkNames), now, not message)
   warning:roll(status, now)
   render()
 end)

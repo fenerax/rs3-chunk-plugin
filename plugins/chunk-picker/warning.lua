@@ -58,8 +58,9 @@ function M.new(store)
     return shown
   end
   -- resolved: access.resolve for the player's chunk (nil without a position). Also closes a
-  -- toast after M.SECONDS or when dismissed.
-  function self:update(resolved, now)
+  -- toast after M.SECONDS or when dismissed. `allowed` (default true) gates pending delivery
+  -- so a paused connection never surfaces a queued toast.
+  function self:update(resolved, now, allowed)
     if self.shownAt and (now - self.shownAt >= M.SECONDS or self.dismissed) then close() end
     local state = resolved and resolved.state
     -- Unknown and not-yet-known chunks keep the last real state and chunk, so a gap in the
@@ -76,9 +77,9 @@ function M.new(store)
       self.previous = state
       self.lastChunk = chunk
     end
-    -- Drawn now, or on a later update once the UI layer is back.
+    -- Drawn now, or on a later update once the UI layer is back (only while connection is active).
     local pending = self.pending
-    if pending then self:toast(pending.title, pending.text, pending.rgba, now) end
+    if pending and allowed ~= false then self:toast(pending.title, pending.text, pending.rgba, now) end
   end
   -- Once per distinct waiting roll; pendingRoll rows come from the picker's status. The roll
   -- survives reset(), so a world hop doesn't repeat it.

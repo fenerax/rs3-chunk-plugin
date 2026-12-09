@@ -140,7 +140,11 @@ eq(toasts(),base+2,'destroy drops a pending toast')
 -- A newer toast replaces a pending one.
 uiReady=false; late:update(at(12850),64); late:update(at(12851),65); uiReady=true
 late:roll({pendingRoll={{chunkId='77',chunkName='Fresh'}}},66); n3,t3=toasts(); eq(n3,base+3); eq(t3.title,'Roll waiting')
-late:update(at(12851),67); eq(toasts(),base+3,'the replaced toast never shows late'); late:destroy()
+late:update(at(12851),67); eq(toasts(),base+3,'the replaced toast never shows late')
+-- A paused connection (allowed == false) holds a queued crossing toast until active again.
+uiReady=false; late:update(at(12850),68); late:update(at(12851),69); uiReady=true
+late:update(nil,70,false); eq(toasts(),base+3,'queued toast stays hidden while paused')
+late:update(nil,71,true); eq(toasts(),base+4,'queued toast shows once connection is active'); late:destroy()
 -- Another picker or character (reset(true)) forgets the rolls already shown; a world hop doesn't.
 local rolls=require('warning').new(store); base=toasts()
 rolls:roll(status,70); rolls:reset(); rolls:roll(status,71); eq(toasts(),base+1)

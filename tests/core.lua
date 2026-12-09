@@ -27,6 +27,8 @@ World.GetRegionSourceForCoordGrid=function() return {} end
 p,why=location.read(); eq(p,nil); eq(why,location.HIDDEN)
 World.GetRegionSourceForCoordGrid=function() error('not mapped') end
 p,why=location.read(); eq(p,nil); eq(why,location.HIDDEN)
+World.GetRegionSourceForCoordGrid=function() return setmetatable({},{__index=function() error('bad field') end}) end
+p,why=location.read(); eq(p,nil); eq(why,location.HIDDEN)
 World.IsRegion=nil; p,why=location.read(); eq(p,nil); eq(why,'Instance check unavailable')
 local sync=require('sync').new(); local pos={x=50,z=50,floor=0}
 sync:observe(pos,0); eq(sync:due(0.99,false),false); assert(sync:due(1,false))

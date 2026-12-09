@@ -250,7 +250,8 @@ function M.new(store, callbacks, options)
       end, {inline = true})
       -- Moved here from the panel so the HUD stays two buttons; the Home page has it too.
       page:AddSimpleButton("Sync now", function()
-        self:message(callbacks.syncNow and callbacks.syncNow() or "Sync unavailable")
+        local reply = callbacks.syncNow and callbacks.syncNow(function(msg) self:message(msg) end)
+        self:message(reply or "Sync unavailable")
       end, {inline = true, tooltip = "Send your location, progress and items to the picker now"})
       page:AddSimpleButton("Forget key", function()
         -- Only this server's key; a parked copy of it would come back on the next switch.
