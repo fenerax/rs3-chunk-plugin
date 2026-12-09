@@ -1,9 +1,10 @@
--- Chunk Picker beta companion. Own-player observations only; never executes game commands.
+-- Chunk Picker companion. Own-player observations only; never executes game commands.
 -- Wires the modules to client events: reads on ServerLogic, sends reports through net.lua,
 -- and keeps the panel, windows and chunk shading up to date.
 local store = require("store").new(PersistentDB)
 local location = require("location")
-local progress = require("progress").new()
+local progressModule = require("progress")
+local progress = progressModule.new()
 local achievements = require("achievements").new()
 local items = require("items").new(store)
 local bank = require("bank").new()
@@ -18,12 +19,34 @@ local identity = require("identity").new(store)
 local netModule = require("net")
 local tasksModule = require("tasks")
 local tasksWindow = tasksModule.new(store)
--- When the task list was last asked for, and for which reported chunk.
--- tasksFrom is the "All active" row it started at.
-local tasksAt, tasksChunk, tasksFrom = -1000, nil, 0
--- now: plugin clock in seconds, advanced by Draw. playing: logged in to the game.
-local now, alive, position, reason, playing = 0, true, nil, "Waiting for login", false
-local subscriptions, warned = {}, {}
+-- Timing, in seconds.
+local SYNC_NOW_GAP = 10       -- Sync now presses count this far apart (inside the picker's rate limit)
+local DIAGNOSTICS_EVERY = 60  -- diagnostics ride along with an ordinary report at most this often
+-- GameStateChanged's in-game state. The GameState enum may not be exposed as a global, so its
+-- GAME value (30, see docs/api-notes.md) is the fallback.
+local GAME_STATE_FALLBACK = 30
+-- Settings that change what goes to the picker: changing one reconnects and resends everything.
+-- Every other toggle (warnLocked, warnRoll, showPartner) is read again at the next render.
+local RECONNECT_SETTINGS = {beta = true, sendSkills = true, sendQuests = true,
+  sendAchievements = true, sendItems = true}
+
+-- When the task list was last asked for, for which reported chunk, and the "All active" row it
+-- started at.
+local tasksAt = -1000
+local tasksChunk = nil
+local tasksFrom = 0
+-- The plugin clock in seconds, advanced by Draw.
+local now = 0
+-- False once PluginShutdown has run; event handlers then do nothing.
+local alive = true
+-- The player's map square (or nil) and the reason the panel shows while there is none.
+local position = nil
+local reason = "Waiting for login"
+-- Logged in to the game.
+local playing = false
+-- Event subscriptions to undo at shutdown, and handlers already logged as failing.
+local subscriptions = {}
+local warned = {}
 local net = netModule.new({
   sequence = store:get("sequence", "Int", 0),
   now = function() return now end,
@@ -38,7 +61,7 @@ local function guard(name, fn)
     local ok = pcall(fn, event)
     if not ok and not warned[name] then
       warned[name] = true
-      log("Chunk Picker: " .. name .. " unavailable; see beta diagnostics")
+      log("Chunk Picker: " .. name .. " unavailable; see Diagnostics")
     end
   end
 end
@@ -73,9 +96,11 @@ local function worldEnv()
   if beta == nil then return "unknown" end
   return beta and "beta" or "live"
 end
+-- The `world` field of a report. The public API exposes no current-world number, so `id` is
+-- always 1: a fixed channel name the picker expects, not a game world. Only `beta` varies, so the
+-- picker can tell a beta copy of a character from the live one. No account or character
+-- identifier is sent.
 local function world()
-  -- The public API exposes no current-world number. ID 1 is our fixed companion channel;
-  -- beta distinguishes imported/live character copies. No account/character identifier is sent.
   local beta = onBeta()
   if beta == nil then return nil end
   return {id = 1, beta = beta}
@@ -112,11 +137,13 @@ local function allowed(name)
   return ok and value ~= false
 end
 -- Sync now reads everything again and reports from the next game tick, without waiting for a
--- move or the timers. A reading the picker already holds isn't sent twice. Presses count ten
--- seconds apart, so they stay inside the picker's rate limit.
-local lastDiagnostics, syncNowAt, syncing = nil, -1000, false
+-- move or the timers. A reading the picker already holds isn't sent twice. Presses count
+-- SYNC_NOW_GAP seconds apart, so they stay inside the picker's rate limit.
+local lastDiagnostics = nil  -- when diagnostics last reached the picker
+local syncNowAt = -1000      -- the last Sync now press that counted
+local syncing = false        -- a Sync now is in progress until the next ordinary report lands
 local function syncNow()
-  if not playing or now - syncNowAt < 10 then return end
+  if not playing or now - syncNowAt < SYNC_NOW_GAP then return end
   syncNowAt = now
   syncing = true
   progress:reset()
@@ -128,7 +155,7 @@ local function syncNow()
   sync:force()
   lastDiagnostics = nil
 end
-panel = require("panel").new(store, nil, function() tasksWindow:open() end, syncNow)
+panel = require("panel").new(store, function() tasksWindow:open() end, syncNow)
 local settingsCallbacks = {
   connectionChanged = changed,
   openWindow = function() settingsWindow:open() end,
@@ -137,7 +164,7 @@ local settingsCallbacks = {
       panel:build()
     elseif name:find("^shade") then
       shading:update(position, net.status, now)
-    else
+    elseif RECONNECT_SETTINGS[name] then
       changed()
     end
   end,
@@ -165,13 +192,15 @@ local settingsCallbacks = {
 settings = require("settings").new(store, settingsCallbacks)
 settingsWindow = require("settings").new(store, settingsCallbacks, {windowed = true})
 
--- Shown on the content page, printed to the console at start, and sent to the picker.
+-- Shown on the content page, printed to the console by its Copy to console button, and sent to
+-- the picker.
 local function diagnosticLines()
   local lines = {
     "Chunk Picker 1.0.0",
     "Stdlib: os=" .. type(os) .. " io=" .. type(io) .. " utf8=" .. type(utf8) .. " load=" .. type(load),
     "Quests: " .. progress.questMethod .. "; count=" .. progress.questCount,
-    "Skills: " .. progress.skillCount .. "/29; quest vars mapped=" .. tostring(progress.varMapped),
+    "Skills: " .. progress.skillCount .. "/" .. progressModule.SKILL_COUNT
+      .. "; quest vars mapped=" .. tostring(progress.varMapped),
     "World.IsRegion: " .. tostring(World and type(World.IsRegion) == "function"),
     "Drag position saved: " .. panel.positionSaved,
     "Server reached: " .. tostring(net.serverConnected),
@@ -263,29 +292,32 @@ subscribe("OptionalPermissionChanged", function(e)
     render()
   end
 end)
+-- Logged out, in the lobby or switching worlds: forget everything read and close the windows.
+local function leaveGame()
+  playing = false
+  syncing = false
+  position = nil
+  reason = "Waiting for login"
+  net:reset()
+  sync:reset()
+  progress:reset()
+  achievements:reset()
+  items:reset()
+  bank:reset()
+  panel:destroy()
+  tasksWindow:destroy()
+  warning:reset()
+  shading:clear("waiting for login")
+end
+-- Whether a GameStateChanged state is the in-game one: GameState.GAME when the enum exists,
+-- else its numeric value.
+local function inGame(state)
+  local ok, game = pcall(function() return GameState.GAME end)
+  if ok and game ~= nil and state == game then return true end
+  return tonumber(state) == GAME_STATE_FALLBACK
+end
 subscribe("GameStateChanged", function(e)
-  local state = e.newState
-  local numeric = tonumber(state)
-  -- 30 is the in-game state; the GameState enum may not be exposed as a global.
-  local game = state == 30 or (GameState and state == GameState.GAME) or numeric == 30
-  if game then
-    enterGame()
-  else
-    playing = false
-    syncing = false
-    position = nil
-    reason = "Waiting for login"
-    net:reset()
-    sync:reset()
-    progress:reset()
-    achievements:reset()
-    items:reset()
-    bank:reset()
-    panel:destroy()
-    tasksWindow:destroy()
-    warning:reset()
-    shading:clear("waiting for login")
-  end
+  if inGame(e.newState) then enterGame() else leaveGame() end
 end)
 subscribe("WindowSizeChanged", function()
   panel:build()
@@ -312,15 +344,13 @@ for _, name in ipairs({"InventoryAdded", "InventoryUpdated", "InventoryRemoved"}
   end)
 end
 
--- Once per game tick: read everything, then send at most one request. A report carries either
--- the ordinary fields (position, skills, quests, diagnostics) or one part of achievements,
--- items or bank on its own. With no report due, an open tasks window may fetch its list.
-subscribe("ServerLogic", function()
-  if not playing then
-    -- In case the login GameStateChanged was missed or carried a state not recognised above.
-    local ok, available = pcall(Player.IsAvailable)
-    if ok and available then enterGame() else return end
-  end
+-- ServerLogic runs once per game tick: readAll(), then at most one request. Either a report
+-- (chooseReport() and sendReport(), with onReply() for the answer) or, with no report due, a
+-- task list for an open Tasks window (maybeFetchTasks()). Then the shading, banners and panel
+-- follow the new state.
+
+-- Lets each reader take its turn: position, skills and quests, achievements, items and bank.
+local function readAll()
   position, reason = location.read()
   sync:observe(position, now)
   progress:tick(now)
@@ -328,70 +358,120 @@ subscribe("ServerLogic", function()
   items:tick(now, worldEnv())
   bank:tick(now)
   net:tick(now)
-  local handle, key = connection()
-  local skills, quests = progress:pending(now, allowed("sendSkills"), allowed("sendQuests"))
-  quests = net:filterQuests(quests)
-  -- Achievement parts travel on their own, and only to a picker that lists them in `accepts`.
-  local part = allowed("sendAchievements") and net:accepts("achievements")
-    and achievements:pending(now) or nil
-  if part then skills, quests = nil, nil end
-  -- Items go after achievements, also alone, and only to a picker that lists them.
-  local held, heldKey
-  if not part and allowed("sendItems") and net:accepts("items") then
-    held, heldKey = items:pending(now, {pouch = net:accepts("pouch"), toolbelt = net:accepts("toolbelt"),
-      world = net:accepts("item-journal-world")})
+end
+
+-- What the next report carries. One standalone part (achievements first, then items, then bank)
+-- travels alone, and only to a picker that lists that field in `accepts`. With none due, the
+-- report carries the ordinary fields: skills and quests (and diagnostics, added in sendReport).
+-- The position always goes. Returns {skills, quests, achievements, items, itemsKey, bank,
+-- standalone, hasProgress}.
+local function chooseReport()
+  local choice = {}
+  if allowed("sendAchievements") and net:accepts("achievements") then
+    choice.achievements = achievements:pending(now)
   end
-  if held then skills, quests = nil, nil end
-  -- Bank parts go last of the three, each alone, under the same items switch.
-  local bankPart = not part and not held and allowed("sendItems") and net:accepts("bank")
-    and bank:pending(now) or nil
-  if bankPart then skills, quests = nil, nil end
-  local hasProgress = skills ~= nil or quests ~= nil or part ~= nil or held ~= nil or bankPart ~= nil
+  if not choice.achievements and allowed("sendItems") and net:accepts("items") then
+    choice.items, choice.itemsKey = items:pending(now, {pouch = net:accepts("pouch"),
+      toolbelt = net:accepts("toolbelt"), world = net:accepts("item-journal-world")})
+  end
+  -- Bank parts share the items switch.
+  if not choice.achievements and not choice.items and allowed("sendItems") and net:accepts("bank") then
+    choice.bank = bank:pending(now)
+  end
+  choice.standalone = choice.achievements ~= nil or choice.items ~= nil or choice.bank ~= nil
+  if not choice.standalone then
+    local skills, quests = progress:pending(now, allowed("sendSkills"), allowed("sendQuests"))
+    choice.skills = skills
+    choice.quests = net:filterQuests(quests)
+  end
+  choice.hasProgress = choice.standalone or choice.skills ~= nil or choice.quests ~= nil
+  return choice
+end
+
+-- Standalone parts and the module that backs off when the picker refuses one.
+local STANDALONE = {{"achievements", achievements}, {"items", items}, {"bank", bank}}
+-- Answers that mean the picker refused the report's content: 400 Bad Request, 413 Too Large.
+local REFUSED = {[400] = true, [413] = true}
+
+-- The picker's answer to a report. `choice` is what went (chooseReport), `reported` the position.
+local function onReply(choice, reported, ok, payload, status, code)
+  if ok then
+    progress:ack(payload.skills, payload.quests)
+    sync:ack(reported, now)
+    -- The status says what the picker holds now; each module catches up from it.
+    if net:accepts("achievements") then achievements:sync(status, now) end
+    if net:accepts("items") then items:sync(status, now) end
+    if choice.bank then bank:partSent(choice.bank, now) end
+    if net:accepts("bank") then bank:sync(status, now) end
+    if payload.diagnostics then lastDiagnostics = now end
+    -- A Sync now is done once an ordinary report lands, after any standalone parts.
+    if not choice.standalone then
+      syncing = false
+      sync:force(false)
+    end
+    return
+  end
+  -- A refused standalone part backs off that sender; ordinary reports just retry.
+  if not REFUSED[code] or not payload then return end
+  for _, entry in ipairs(STANDALONE) do
+    local field, sender = entry[1], entry[2]
+    if payload[field] then
+      sender:refused(now)
+      return
+    end
+  end
+end
+
+-- Sends `choice` with the current position.
+local function sendReport(handle, key, reportWorld, choice)
+  -- The position this report carries; the reply acknowledges it even if the player moved since.
+  local reported = position
+  local diagnosticsDue = not lastDiagnostics or now - lastDiagnostics >= DIAGNOSTICS_EVERY
+  local lines = not choice.standalone and diagnosticsDue and pickerLines() or nil
+  local result = net:report(now, {handle = handle, key = key, world = reportWorld, position = reported,
+    skills = choice.skills, quests = choice.quests, diagnostics = lines,
+    achievements = choice.achievements, items = choice.items, bank = choice.bank},
+    function(ok, payload, status, code) onReply(choice, reported, ok, payload, status, code) end)
+  -- Items count as offered only once the report has gone, not for a clock check; the reply
+  -- arrives on a later tick.
+  if result == "sent" and choice.items then items:sent(choice.itemsKey, now) end
+end
+
+-- With no report due, an open Tasks window may fetch its list.
+local function maybeFetchTasks(handle, key)
+  if not tasksWindow:isOpen() or not net:ready(now) or not net:tasksDue(now) then return end
+  -- "Here" follows the chunk the picker last accepted, so refresh soon after a report moves it.
+  local chunk = net.status and net.status.chunkId
+  -- More/Back past the rows held asks for that page at once; a repeat of the same ask waits.
+  local want = tasksWindow.wantFrom
+  local since = now - tasksAt
+  local due = tasksWindow.wanted                                         -- just opened
+    or since >= tasksModule.REFRESH                                      -- regular refresh
+    or (chunk ~= tasksChunk and since >= tasksModule.MIN_GAP)            -- the picker's chunk moved
+    or (want and (want ~= tasksFrom or since >= tasksModule.MIN_GAP))    -- another page
+  if not due then return end
+  tasksWindow.wanted = nil
+  tasksAt = now
+  tasksChunk = chunk
+  tasksFrom = want or (net.tasks and net.tasks.allFrom) or 0
+  net:fetchTasks(now, handle, key, function() render() end, tasksFrom)
+end
+
+subscribe("ServerLogic", function()
+  if not playing then
+    -- In case the login GameStateChanged was missed or carried a state not recognised above.
+    local ok, available = pcall(Player.IsAvailable)
+    if ok and available then enterGame() else return end
+  end
+  readAll()
+  local handle, key = connection()
+  local choice = chooseReport()
   -- Read once per send, so a setting that fails between checks still can't go out as live.
   local reportWorld = handle and world()
-  if reportWorld and sync:due(now, hasProgress) and net:ready(now) then
-    -- The position this report carries; the callback acknowledges it even if the player moved since.
-    local reported = position
-    -- Diagnostics ride along at most once a minute, never with achievements or items.
-    local lines = not part and not held and not bankPart
-      and (not lastDiagnostics or now - lastDiagnostics >= 60) and pickerLines() or nil
-    if held and net:epoch(now) then items:sent(heldKey, now) end
-    net:report(now, handle, key, reportWorld, reported, skills, quests, function(ok, payload, status, code)
-      if ok then
-        progress:ack(payload.skills, payload.quests)
-        sync:ack(reported, now)
-        if net:accepts("achievements") then achievements:sync(status, now) end
-        if net:accepts("items") then items:sync(status, now) end
-        if bankPart then bank:partSent(bankPart, now) end
-        if net:accepts("bank") then bank:sync(status, now) end
-        if payload.diagnostics then lastDiagnostics = now end
-        -- The ordinary report goes last, after any achievement part and items.
-        if not part and not held and not bankPart then
-          syncing = false
-          sync:force(false)
-        end
-      elseif (code == 400 or code == 413) and payload and payload.achievements then
-        achievements:refused(now)
-      elseif (code == 400 or code == 413) and payload and payload.items then
-        items:refused(now)
-      elseif (code == 400 or code == 413) and payload and payload.bank then
-        bank:refused(now)
-      end
-    end, lines, part, held, bankPart)
-  elseif handle and tasksWindow:isOpen() and net:ready(now) and net:tasksDue(now) then
-    -- "Here" follows the chunk the picker last accepted, so refresh soon after a report moves it.
-    local chunk = net.status and net.status.chunkId
-    -- More/Back past the rows held asks for that page at once; a repeat of the same ask waits.
-    local want = tasksWindow.wantFrom
-    if tasksWindow.wanted or now - tasksAt >= tasksModule.REFRESH
-      or (chunk ~= tasksChunk and now - tasksAt >= tasksModule.MIN_GAP)
-      or (want and (want ~= tasksFrom or now - tasksAt >= tasksModule.MIN_GAP)) then
-      tasksWindow.wanted = nil
-      tasksAt = now
-      tasksChunk = chunk
-      tasksFrom = want or (net.tasks and net.tasks.allFrom) or 0
-      net:fetchTasks(now, handle, key, function() render() end, tasksFrom)
-    end
+  if reportWorld and sync:due(now, choice.hasProgress) and net:ready(now) then
+    sendReport(handle, key, reportWorld, choice)
+  elseif handle then
+    maybeFetchTasks(handle, key)
   end
   shading:update(position, net.status, now)
   local status = net.status
@@ -436,11 +516,10 @@ function PluginShutdown()
   shading:destroy()
 end
 
--- Start-up: build the windows, catch a plugin that loads while already logged in, and print
--- the diagnostics once.
+-- Start-up: build the windows and catch a plugin that loads while already logged in. The
+-- console stays quiet; the Diagnostics page's Copy to console button prints the lines on request.
 panel:build()
 settingsWindow:build()
 local ok, available = pcall(Player.IsAvailable)
 if ok and available then enterGame() end
-diagnostics:console()
 render()

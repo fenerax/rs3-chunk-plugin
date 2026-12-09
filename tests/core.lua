@@ -28,18 +28,18 @@ sync:observe({x=50,z=50,floor=1},62); eq(sync:due(62.9,true),false); assert(sync
 sync:observe(nil,64); eq(sync:due(99,true),false)
 eq(net.iso(0),'1970-01-01T00:00:00Z'); eq(net.iso(951782400),'2000-02-29T00:00:00Z')
 eq(net.dateEpoch('Mon, 19 Oct 2026 12:00:00 GMT'),1792411200)
-local body,payload=net.build(1,1792411200,{id=1,beta=true},pos,{ATTACK={level=1,xp=0}},{finished=json.array(),started=json.array()})
+local body,payload=net.build(1,1792411200,{world={id=1,beta=true},position=pos,skills={ATTACK={level=1,xp=0}},quests={finished=json.array(),started=json.array()}})
 assert(#body<=16384); eq(json.decode(body).sentAt,'2026-10-19T12:00:00Z'); eq(payload.world.beta,true)
 local huge=json.array(); for i=1,400 do huge[i]=string.rep('q',80)..i end
-local _,held,warning=net.build(2,1792411200,nil,pos,nil,{finished=huge,started=json.array()})
+local _,held,warning=net.build(2,1792411200,{position=pos,quests={finished=huge,started=json.array()}})
 eq(held.quests,nil); assert(warning)
 local many=json.array(); for i=1,501 do many[i]='q'..i end
-local _,overCount,countWarning=net.build(3,1792411200,nil,pos,nil,{finished=many,started=json.array()})
+local _,overCount,countWarning=net.build(3,1792411200,{position=pos,quests={finished=many,started=json.array()}})
 eq(overCount.quests,nil); assert(countWarning)
 -- Oversized standalone payload returns nil + warning instead of throwing and freezing ServerLogic.
 local giant={snapshot='0123456789abcdef',part=1,parts=1,age=0,rows=json.array()}
 for i=1,1200 do giant.rows[i]=json.array({i,2147483647}) end
-local oversizedBody,_,oversizedWarn=net.build(4,1792411200,nil,pos,nil,nil,nil,nil,nil,giant)
+local oversizedBody,_,oversizedWarn=net.build(4,1792411200,{position=pos,bank=giant})
 eq(oversizedBody,nil); assert(oversizedWarn)
 -- Panel extra shows up to 4 partners (5-player GIM) and Roll 2 summary when provided.
 local panel=require('panel')
@@ -59,9 +59,10 @@ HTTPRequest={new=function(handle,path)
   return request
 end}
 local client=net.new({now=function() return clock end})
-assert(client:report(0,{},'synthetic',nil,pos)); eq(request.path,net.REPORT)
+local report={handle={},key='synthetic',position=pos}
+eq(client:report(0,report),'sent'); eq(request.path,net.REPORT)
 eq(request.headers.Authorization,'Bearer synthetic'); eq(request.headers['Content-Type'],'application/json')
-eq(client:report(0,{},'synthetic',nil,pos),false); eq(created,1)
+eq(client:report(0,report),false); eq(created,1)
 callback({responseCode=500,data='{}',failed=false,timedOut=false,errorInfo='synthetic'})
 eq(client.nextAt,2); eq(client.history[1].errorInfo,'[redacted]')
 eq(client:test(1,{},'synthetic'),false); clock=2; assert(client:test(2,{},'synthetic'))
@@ -80,7 +81,8 @@ end
 eq(capped.nextAt-clock,300); eq(#capped.history,5)
 local savedOS=os; os=nil
 local fallback=net.new({now=function() return clock end}); clock=200
-fallback:report(200,{},'synthetic',nil,pos); eq(request.path,net.STATUS)
+-- Without a clock the report only starts a status request to read the Date header.
+eq(fallback:report(200,report),'clock'); eq(request.path,net.STATUS)
 callback({responseCode=200,data='{"state":"unknown"}',header='Date: Mon, 19 Oct 2026 12:00:00 GMT\r\n'})
 eq(fallback:epoch(205),1792411205); os=savedOS
 print('core tests passed')

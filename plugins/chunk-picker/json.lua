@@ -2,6 +2,9 @@
 -- Lua tables don't say whether they are arrays, so M.array marks one; that keeps an empty
 -- quest list encoding as [] rather than {}.
 local M = {null = {}}
+-- Deepest nesting encoded or decoded, and the largest reply decoded, in bytes.
+M.MAX_DEPTH = 64
+M.MAX_REPLY = 65536
 local arrayMT = {}
 function M.array(t) return setmetatable(t or {}, arrayMT) end
 
@@ -18,7 +21,7 @@ end
 function M.encode(value)
   local seen = {}
   local function encode(v, depth)
-    if depth > 64 then error("JSON nesting limit") end
+    if depth > M.MAX_DEPTH then error("JSON nesting limit") end
     if v == M.null then return "null" end
     local kind = type(v)
     if kind == "nil" then return "null" end
@@ -30,7 +33,9 @@ function M.encode(value)
     end
     if kind ~= "table" or seen[v] then error("Unsupported/cyclic JSON value") end
     seen[v] = true
-    local items, isArray = {}, getmetatable(v) == arrayMT or #v > 0
+    local items = {}
+    -- Marked arrays and tables with a sequence part encode as arrays; anything else as an object.
+    local isArray = getmetatable(v) == arrayMT or #v > 0
     if isArray then
       -- Every key must be 1..#v, or values would be silently dropped.
       local count = 0
@@ -71,8 +76,9 @@ end
 -- Strict decoder: anything that isn't valid JSON raises an error naming the byte offset.
 -- Arrays come back marked with M.array, and JSON null as M.null.
 function M.decode(s)
-  assert(type(s) == "string" and #s <= 65536, "Invalid/oversized JSON response")
-  local i, parse = 1, nil  -- i is the read position in s
+  assert(type(s) == "string" and #s <= M.MAX_REPLY, "Invalid/oversized JSON response")
+  local i = 1  -- the read position in s
+  local parse  -- parses one value at i; declared first because it calls itself
   local function skipSpace()
     local _, last = s:find("^[ \t\r\n]*", i)
     i = (last or i - 1) + 1
@@ -122,7 +128,7 @@ function M.decode(s)
     fail()
   end
   parse = function(depth)
-    if depth > 64 then fail() end
+    if depth > M.MAX_DEPTH then fail() end
     skipSpace()
     local c = s:sub(i, i)
     if c == '"' then return readString() end

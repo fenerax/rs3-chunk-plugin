@@ -1,8 +1,8 @@
 -- Worn, backpack and coin pouch items, and tool belt tools, for the picker's item evidence
 -- review. Only this character's own containers: slot, numeric item id, count and the game's
 -- name. The picker matches ids only.
--- The container names are undocumented, so each read tries likely config.Inv names, then the
--- classic ids (93 backpack, 94 worn). A container that can't be read is sent as null, never as
+-- The container names are undocumented, so each read tries likely names in config.Inv and id.Inv,
+-- then the classic numeric ids below. A container that can't be read is sent as null, never as
 -- empty, so a hiccup never looks like having nothing.
 -- Worn items also go into bounded journals kept in PersistentDB per character and destination, so
 -- something worn while the picker wasn't listening still reaches it. Events leave the journal
@@ -11,25 +11,39 @@ local json = require("json")
 local achievements = require("achievements")
 local identity = require("identity")
 local sha256 = require("sha256")
+-- Fallback container ids from the game cache, tried only when no name below finds the container.
+local BACKPACK_ID = 93
+local WORN_ID = 94
+local POUCH_ID = 623
+-- Fallback coin item ids: ordinary coins, and the coin pouch's billions counter (each counts
+-- 10^9 coins). id.Obj.COINS is tried first; the counter has no known name.
+local COINS_ID = 995
+local BILLIONS_ID = 54830
 local M = {MAX_SLOTS = 64, MAX_ID = 1000000, MAX_COUNT = 2147483647, JOURNAL = 32, PERIOD = 60, DELAY = 2,
   RESEND = 60, REFUSED = 1800, MAX_BYTES = 14000, KEY = "itemJournal",
   MAX_JOURNALS = 8, STORE_BYTES = 65536,
   BELT_ROWS = 128, BELT_MAX = 1000, BELT_RETRY = 600,
   -- Names and ids to try for each container, in order.
-  BACKPACK = {"INV", "BACKPACK", "INVENTORY", 93},
-  WORN = {"WORN", "EQUIPMENT", "WORNITEMS", 94},
-  POUCH = {"MONEY_POUCH", 623}}
+  BACKPACK = {"INV", "BACKPACK", "INVENTORY", BACKPACK_ID},
+  WORN = {"WORN", "EQUIPMENT", "WORNITEMS", WORN_ID},
+  POUCH = {"MONEY_POUCH", POUCH_ID}}
 -- object[key], or nil when the client throws for it.
 local function get(object, key)
   local ok, value = pcall(function() return object[key] end)
   if ok then return value end
+end
+-- A container by name: config.Inv first, then the id.Inv constant; nil when neither has it.
+local function named(name)
+  local inv = get(get(config, "Inv"), name)
+  if inv == nil then inv = get(get(id, "Inv"), name) end
+  return inv
 end
 -- The first container in `names` that the client finds, and the name or id that found it.
 local function find(names)
   for _, name in ipairs(names) do
     local ok, inv = pcall(function()
       local which = name
-      if type(name) == "string" then which = config.Inv[name] end
+      if type(name) == "string" then which = named(name) end
       if which == nil then return nil end
       return Inventory.Find(which)
     end)
@@ -119,13 +133,15 @@ function M.belt(vars)
   if ok then return rows end
 end
 local function hex16(text) return achievements.checksum(text) end
--- Coins in pouch rows, for diagnostics: stacks of 995, plus 54830 counting billions.
+-- Coins in pouch rows, for diagnostics: coin stacks, plus the billions counter.
 function M.coins(rows)
+  local coins = get(get(id, "Obj"), "COINS")
+  if math.type(coins) ~= "integer" then coins = COINS_ID end
   local total = 0
   for _, row in ipairs(rows or {}) do
-    if row[2] == 995 then
+    if row[2] == coins then
       total = total + row[3]
-    elseif row[2] == 54830 then
+    elseif row[2] == BILLIONS_ID then
       total = total + row[3] * 1e9
     end
   end
@@ -214,17 +230,44 @@ end
 function M.new(store)
   local self = {}
   function self:reset()
-    self.worn, self.backpack, self.pouch, self.toolbelt, self.snapshot, self.via = nil, nil, nil, nil, nil, {}
-    self.beltVars, self.beltTriedAt, self.read = nil, nil, false
-    self.lastWorn, self.journal, self.saved, self.journals = nil, nil, nil, nil
-    self.bindingOwner, self.destination, self.retentionFull = nil, nil, false
-    self.readAt, self.promptAt, self.refusedUntil, self.acked = nil, nil, nil, nil
-    self.sentKey, self.sentAt, self.full, self.offered, self.delivered = nil, nil, false, nil, nil
+    -- The last reading: container rows (nil when unreadable), which name found each, and the
+    -- snapshot name covering what was sent.
+    self.worn = nil
+    self.backpack = nil
+    self.pouch = nil
+    self.toolbelt = nil
+    self.snapshot = nil
+    self.via = {}
+    self.read = false
+    -- Tool belt varbits, found once per login, and when that search last ran.
+    self.beltVars = nil
+    self.beltTriedAt = nil
+    -- The worn-item journal: ids worn at the last read, this character's journal, every journal
+    -- in storage, and whether the last save stuck.
+    self.lastWorn = nil
+    self.journal = nil
+    self.journals = nil
+    self.saved = nil
+    self.full = false
+    self.retentionFull = false
+    -- Which character and destination (server and key) the journal belongs to.
+    self.bindingOwner = nil
+    self.destination = nil
+    -- Read timing.
+    self.readAt = nil
+    self.promptAt = nil
+    -- Delivery state; resend() clears it for a new connection.
+    self:resend()
+    self.sentAt = nil
     self.state = "waiting for login"
   end
   -- A new connection forgets the picker's acknowledgement and any refusal; both belonged to it.
   function self:resend()
-    self.acked, self.refusedUntil, self.sentKey, self.offered, self.delivered = nil, nil, nil, nil, nil
+    self.acked = nil         -- what the picker's status says it holds
+    self.refusedUntil = nil  -- no items until then, after a refusal
+    self.sentKey = nil       -- the content last sent, so it isn't repeated within RESEND
+    self.offered = nil       -- the journal range in the last items field built
+    self.delivered = nil     -- the journal range in the last items field actually sent
   end
   function self:save()
     local journal = self.journal
@@ -365,9 +408,13 @@ function M.new(store)
       self:readNow(now, world ~= nil and world or self.lastWorld)
     end
   end
-  -- The items field for the next report, or nil when the picker has this reading and journal.
-  -- extras.pouch, extras.toolbelt and extras.world add those fields, for a picker that accepts
-  -- them. The snapshot names exactly the containers sent.
+  -- The items field for the next report and a key naming its content, or nil when the picker
+  -- has this reading and journal. extras.pouch, extras.toolbelt and extras.world add those
+  -- fields, for a picker that accepts them. The snapshot names exactly the containers sent.
+  -- Steps: re-read if the key or character changed; nothing when the picker's acknowledgement
+  -- already covers this snapshot and every journal event; nothing when the same content went
+  -- less than RESEND seconds ago; else every journal event past the acknowledged one, trimmed
+  -- to fit MAX_BYTES. main.lua calls sent(key) once the report has actually gone.
   function self:pending(now, extras)
     if not self.read or (self.refusedUntil and now < self.refusedUntil) then return nil end
     local name, destination = binding(store)
@@ -457,7 +504,9 @@ function M.new(store)
     end
   end
   function self:refused(now)
-    self.refusedUntil, self.sentKey, self.state = now + M.REFUSED, nil, "refused by picker"
+    self.refusedUntil = now + M.REFUSED
+    self.sentKey = nil
+    self.state = "refused by picker"
   end
   function self:describe()
     local function count(rows, via) return rows and (#rows .. " via " .. tostring(via)) or "unreadable" end

@@ -126,5 +126,6 @@ fixture({row(1, -2)}); local w = achievements.new(); w:login(0); holds(w, w:pend
 fixture(huge); w:readNow(10); w:resend(); eq(w:pending(10), nil, "a held set drops the older one")
 -- No table at login: unavailable, nothing sent; logout clears everything.
 config = {}; local v = achievements.new(); v:login(0); eq(v:pending(0), nil); assert(v:describe():find("unavailable"))
-t:reset(); eq(t:pending(5000), nil, "reset clears the set")
+t.restartAt = 9999; t:reset(); eq(t:pending(5000), nil, "reset clears the set")
+eq(t.restartAt, nil, "reset clears the restart back-off, which belonged to the old login")
 print("achievements tests passed")

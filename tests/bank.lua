@@ -63,7 +63,7 @@ for t = 1, 10 do
   if not part then break end
   total = part.parts
   assert(#part.rows <= 700 and #json.encode(part.rows) <= 12000, "part size")
-  local body = require("net").build(1, 1792411200, {id = 1, beta = true}, {x = 50, z = 50, floor = 0}, nil, nil, nil, nil, nil, part)
+  local body = require("net").build(1, 1792411200, {world = {id = 1, beta = true}, position = {x = 50, z = 50, floor = 0}, bank = part})
   assert(#body < 14000, "report body " .. #body)
   sent[#sent + 1] = part.part
   b:partSent(part, t)

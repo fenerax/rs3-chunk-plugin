@@ -6,8 +6,10 @@
 -- else in it. The picker's status names the set once it holds every part.
 local json = require("json")
 local checksum = require("achievements").checksum
--- Times are in seconds. MAX_AGE (a week) caps the age sent; FRESHEN is how much newer a sighting
--- must be before a set the picker already holds goes again.
+-- ID is the bank's container id in the game cache, the fallback when neither config.Inv.BANK nor
+-- id.Inv.BANK exists. Times are in seconds. MAX_AGE (a week) caps the age sent; FRESHEN is how much
+-- newer a sighting must be before a set the picker already holds goes again; RESTART is the least
+-- gap before a set the picker lost goes again; REFUSED is the back-off after a refusal.
 local M = {ID = 95, MAX_SLOTS = 5600, MAX_ID = 1000000, MAX_COUNT = 2147483647,
   PART_ROWS = 700, PART_BYTES = 12000, MAX_PARTS = 8, MAX_AGE = 604800,
   PERIOD = 60, DELAY = 2, RESTART = 60, FRESHEN = 600, REFUSED = 1800}
@@ -16,10 +18,11 @@ local function get(object, key)
   local ok, value = pcall(function() return object[key] end)
   if ok then return value end
 end
--- The bank container, by config name when the client has one, else by the classic id.
+-- The bank container: config.Inv.BANK, then id.Inv.BANK, then the cache id M.ID.
 local function find()
   local ok, inv = pcall(function()
-    local named = get(config, "Inv") and get(config.Inv, "BANK")
+    local named = get(get(config, "Inv"), "BANK")
+    if named == nil then named = get(get(id, "Inv"), "BANK") end
     return Inventory.Find(named or M.ID)
   end)
   if ok and inv ~= nil and get(inv, "isValid") ~= false then return inv end
@@ -76,9 +79,22 @@ function M.new()
   -- seenAt is when the bank was last seen open or changed; sentSeenAt is the seenAt the picker
   -- has, from the first part of the set it holds.
   function self:reset()
-    self.rows, self.snapshot, self.parts, self.sent, self.acked = nil, nil, nil, 0, false
-    self.seenAt, self.sentSeenAt, self.lastPartAt = nil, nil, nil
-    self.readAt, self.promptAt, self.refusedUntil, self.warning = nil, nil, nil, nil
+    -- The last reading: rows, the snapshot name for them, and the parts they split into.
+    self.rows = nil
+    self.snapshot = nil
+    self.parts = nil
+    -- Parts the picker has taken, whether its status names this set, and the last part's time.
+    self.sent = 0
+    self.acked = false
+    self.lastPartAt = nil
+    -- When the bank was last seen, and the sighting the picker holds.
+    self.seenAt = nil
+    self.sentSeenAt = nil
+    -- Read timing, any refusal back-off, and a held-set warning.
+    self.readAt = nil
+    self.promptAt = nil
+    self.refusedUntil = nil
+    self.warning = nil
     self.state = "not opened yet"
   end
   -- A new connection starts the set again and forgets any earlier acknowledgement or refusal.
@@ -175,7 +191,9 @@ function M.new()
     end
   end
   function self:refused(now)
-    self.refusedUntil, self.sent, self.state = now + M.REFUSED, 0, "refused by picker"
+    self.refusedUntil = now + M.REFUSED
+    self.sent = 0
+    self.state = "refused by picker"
   end
   function self:describe(now)
     if not self.rows then return "open it once this login to share it" end

@@ -3,7 +3,11 @@
 -- The CHEEVO_RECENT_COMPLETE_1..4 vars hold just the last four completions, so a change there
 -- only schedules a full re-read. Reads at login and every ten minutes catch anything missed.
 local json = require("json")
-local M = {COMPLETE = -2, PERIOD = 600, PROMPT_DELAY = 3, PART_BYTES = 12000, MAX_PARTS = 8}
+-- Times are in seconds: PERIOD between full reads, PROMPT_DELAY after a recent-completion var
+-- changes, RESTART the least gap before resending a set the picker lost, REFUSED the back-off
+-- after a refusal. Same names and values as in items.lua and bank.lua.
+local M = {COMPLETE = -2, PERIOD = 600, PROMPT_DELAY = 3, PART_BYTES = 12000, MAX_PARTS = 8,
+  RESTART = 60, REFUSED = 1800}
 -- The picker reads numbers as JavaScript does, so ids and categories stay safe integers.
 local MAX_SAFE = 9007199254740991
 -- object[key], or nil when the client throws for it.
@@ -90,9 +94,20 @@ end
 function M.new()
   local self = {}
   function self:reset()
-    self.rows, self.snapshot, self.parts, self.sent = nil, nil, nil, 0
-    self.readAt, self.promptAt, self.refusedUntil, self.recent = nil, nil, nil, nil
-    self.state, self.warning = "waiting for login", nil
+    -- The last complete set: rows, its snapshot name, the parts it splits into, and how many
+    -- of them the picker holds.
+    self.rows = nil
+    self.snapshot = nil
+    self.parts = nil
+    self.sent = 0
+    -- Read timing, the recent-completion vars to watch, and the resend and refusal back-offs.
+    self.readAt = nil
+    self.promptAt = nil
+    self.recent = nil
+    self.restartAt = nil
+    self.refusedUntil = nil
+    self.state = "waiting for login"
+    self.warning = nil
   end
   -- A new connection (server, key, permission or login) starts the set again and forgets
   -- an earlier refusal, which belonged to the previous picker or key.
@@ -164,14 +179,16 @@ function M.new()
     end
     if received < self.sent then
       if self.restartAt and now < self.restartAt then return end
-      self.restartAt = now + 60
+      self.restartAt = now + M.RESTART
     end
     self.sent = received
     self.state = received == #self.parts and "sent" or "sending"
   end
   -- A picker that advertised the field but refused it gets left alone for half an hour.
   function self:refused(now)
-    self.refusedUntil, self.sent, self.state = now + 1800, 0, "refused by picker"
+    self.refusedUntil = now + M.REFUSED
+    self.sent = 0
+    self.state = "refused by picker"
   end
   function self:describe()
     local count = self.rows and #self.rows or 0

@@ -201,7 +201,12 @@ region=true; s:update(pos,status,39); eq(inst.visible,false); assert(s:describe(
 region=false; s:update(pos,nil,40); eq(inst.visible,false)
 s:update(nil,status,41); eq(inst.visible,false)
 s:update(pos,status,42); assert(inst.visible)
-s:destroy(); eq(next(instances),nil); eq(inst.isValid,false)
+-- A gap in the shape list (a creation that failed) never leaves later shapes behind.
+local gap,later=s.shapes[2],s.shapes[3]; assert(gap and later)
+s.shapes[2]=nil; later.visible=true
+s:clear('gap'); eq(later.visible,false)
+s:destroy(); eq(later.isValid,false); ShapeList.DestroyInstance(gap)
+eq(next(instances),nil); eq(inst.isValid,false)
 -- A missing Shapes API is reported, never thrown.
 ShapeList=nil; local quiet=shading.new(); quiet:update(pos,status,1); assert(quiet:describe():find('unavailable'))
 print('shading tests passed')

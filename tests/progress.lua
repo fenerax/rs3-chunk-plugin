@@ -167,10 +167,11 @@ skills, quests = p:pending(0, true, true); p:ack(skills, quests)
 xp = 123.5; p:skill({skill = 0}, 1)
 skills = p:pending(11, true, false)
 eq(skills.ATTACK.xp, 123.5); p:ack(skills, nil)
-p:resend(12)
+-- A new connection resends everything the way main.lua does it: reset, then a fresh login read.
+p:reset(); assert(p:login(12))
 skills, quests = p:pending(12, true, true)
 local count = 0; for _ in pairs(skills) do count = count + 1 end
-eq(count, 29); assert(quests)
+eq(count, require("progress").SKILL_COUNT); eq(count, 29); assert(quests)
 xp = 124.5; p:skill({skill = 0}, 13)
 p:ack(skills, quests)
 skills = p:pending(23, true, true)
