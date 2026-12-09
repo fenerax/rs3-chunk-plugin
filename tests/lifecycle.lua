@@ -124,19 +124,31 @@ local forget=control(function(c) return c.content=='Forget key' end)
 local key=control(function(c) return c.placeholder and c.placeholder:find('key') end)
 assert(hubView()==firstHub and save.action and test.action and forget.action and key.placeholder)
 for _,c in ipairs(settings.children) do if c.content=='home' then c.action() end end; assert(values.server=='home')
+local idMod = require('identity')
+local idStore = require('store').new(PersistentDB)
+local function savedKey(server)
+  local ok, k
+  if server then ok, k = idMod.read(idStore, idMod.parked(server)) else ok, k = idMod.read(idStore) end
+  return ok and k or nil
+end
+local function savedOwner(server)
+  local ok, _, o
+  if server then ok, _, o = idMod.read(idStore, idMod.parked(server)) else ok, _, o = idMod.read(idStore) end
+  return ok and o or nil
+end
 for _,c in ipairs(settings.children) do if c.content=='scratch' then c.action() end end; assert(values.server=='scratch')save.action(); assert(values.personalKey==nil) -- an empty paste never clears a saved key
-key.content='synthetic'; save.action(); assert(values.personalKey=='synthetic'); assert(key.content=='')
+key.content='synthetic'; save.action(); assert(savedKey()=='synthetic'); assert(key.content=='')
 local function keyStatus() for _,c in ipairs(settings.children) do if (c.content or ''):find('^Personal key:') then return c.content end end end
 assert(keyStatus()=='Personal key: saved, ends etic', keyStatus()) -- the status line follows a Save
-assert(values.keyOwner=='Alpha') -- saved on this character
+assert(savedOwner()=='Alpha') -- saved on this character
 -- Each server button brings back that server's own key, or none.
 local function pick(name) for _,c in ipairs(settings.children) do if c.content==name and c.action then c.action() end end end
 local function said(text) for _,c in ipairs(settings.children) do if (c.content or ''):find(text,1,true) then return true end end end
 pick('home'); assert(values.server=='home' and values.personalKey==nil and keyStatus()=='Personal key: not saved', keyStatus())
 assert(said('No key saved for home yet'))
-key.content='homekey'; save.action(); assert(values.personalKey=='homekey' and values.keyOwner=='Alpha')
-pick('scratch'); assert(values.personalKey=='synthetic' and values.keyOwner=='Alpha' and keyStatus()=='Personal key: saved, ends etic', keyStatus())
-assert(said('Using the key saved for scratch') and values.personalKey_home=='homekey')
+key.content='homekey'; save.action(); assert(savedKey()=='homekey' and savedOwner()=='Alpha')
+pick('scratch'); assert(savedKey()=='synthetic' and savedOwner()=='Alpha' and keyStatus()=='Personal key: saved, ends etic', keyStatus())
+assert(said('Using the key saved for scratch') and savedKey('home')=='homekey')
 allowed=true; emit('OptionalPermissionChanged',{permissionName='httpAccess',enabled=true})
 -- A saved key before the first answer: calm wording, not "Not connected".
 assert(panelWindow().children[3].content=='Connecting…',panelWindow().children[3].content)
@@ -245,7 +257,7 @@ test.action(); req=requests[#requests]
 allowed=false; emit('OptionalPermissionChanged',{permissionName='httpAccess',enabled=false}); assert(req.cancelled)
 req.callback({responseCode=200,data='{"state":"unlocked","chunkId":"13613"}'})
 forget.action(); assert(values.personalKey==nil and values.keyOwner==nil); assert(keyStatus()=='Personal key: not saved', keyStatus())
-assert(values.personalKey_home=='homekey') -- Forget leaves the other server's key
+assert(savedKey('home')=='homekey') -- Forget leaves the other server's key
 -- The ribbon opens on the Home page (no status now, and the forgotten key took the picker's
 -- chunk names with it); Diagnostics replaces it on the next tick.
 emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
@@ -446,22 +458,22 @@ local function hasButton(label) for _,c in ipairs(settings.children) do if c.con
 assert(not hasButton('Use key on this character'),'a bound key has no rebind button')
 who='Bravo'; emit('ServerLogic'); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
 assert(panelWindow().children[3].content:find("own key"),panelWindow().children[3].content)
-who=nil; key.content='synthetic'; save.action(); assert(values.keyOwner=='Alpha') -- no name yet: unchanged
+who=nil; key.content='synthetic'; save.action(); assert(savedOwner()=='Alpha') -- no name yet: unchanged
 quiet(70,'still paused')
 -- Pasting Alpha's key on Bravo is refused: Save never rebinds a key saved for another character.
 who='Bravo'; key.content='synthetic'; save.action()
-assert(values.personalKey=='synthetic' and values.keyOwner=='Alpha' and settingsLine("another character's"),'pasted key refused')
+assert(savedKey()=='synthetic' and savedOwner()=='Alpha' and settingsLine("another character's"),'pasted key refused')
 quiet(70,"Alpha's key never goes out as Bravo")
-key.content='synthetic-bravo'; save.action(); assert(values.personalKey=='synthetic-bravo' and values.keyOwner=='Bravo')
+key.content='synthetic-bravo'; save.action(); assert(savedKey()=='synthetic-bravo' and savedOwner()=='Bravo')
 sends("reports resume with Bravo's own key")
 -- Storage that can't be read or written never lets another character through.
-broken['get:keyOwner']=true; who='Charlie'; quiet(70,'unreadable owner pauses'); assert(values.keyOwner=='Bravo')
-broken['get:keyOwner']=nil; quiet(70,"still Bravo's key")
--- An unbound key never auto-binds; it stays paused until explicitly bound in Settings.
-values.keyOwner=nil; quiet(70,'an unbound key stays paused without auto-binding')
-assert(values.keyOwner==nil)
+broken['get:personalKey']=true; who='Charlie'; quiet(70,'unreadable key record pauses')
+broken['get:personalKey']=nil; assert(savedOwner()=='Bravo'); quiet(70,"still Bravo's key")
+-- An unbound legacy key never auto-binds; it stays paused until explicitly bound in Settings.
+values.personalKey='synthetic-bravo'; values.keyOwner=nil; quiet(70,'an unbound key stays paused without auto-binding')
+assert(savedOwner()==nil)
 emit('Logic'); assert(hasButton('Use key on this character'),'an unbound key offers the bind button')
-click('Use key on this character'); assert(values.keyOwner=='Charlie' and settingsLine('Key now used on Charlie'))
+click('Use key on this character'); assert(savedOwner()=='Charlie' and settingsLine('Key now used on Charlie'))
 sends('reports resume after explicit bind')
 emit('Logic'); assert(not hasButton('Use key on this character'),'the button goes once the key is bound')
 -- A beta setting that can't be read pauses reports instead of sending them as live.
@@ -474,49 +486,40 @@ values.beta=false; sends('an unticked beta setting reports'); assert(lastWorld()
 values.beta=nil
 -- A Forget that can't delete the key keeps its owner, says so, and the key stays bound.
 broken['delete:personalKey']=true; forget.action()
-assert(values.personalKey=='synthetic-bravo' and values.keyOwner=='Charlie' and settingsLine("Couldn't remove the key"))
+assert(savedKey()=='synthetic-bravo' and savedOwner()=='Charlie' and settingsLine("Couldn't remove the key"))
 broken['delete:personalKey']=nil; who='Delta'; quiet(70,'a key that survived Forget stays with its owner')
 -- A key read that works once and then fails can't skip the owner check.
 for _=1,4 do broken['get:personalKey']=nth(3,4); local n=#requests; test.action(); assert(#requests==n,"flaky key read sent Charlie's key as Delta") end
 broken['get:personalKey']=nil
--- A Save that stops partway never leaves a key with the wrong character.
-broken['set:keyOwner']=true; key.content='second'; save.action()
-assert(values.personalKey=='synthetic-bravo' and values.keyOwner=='Charlie' and settingsLine("Couldn't save the key"))
-broken['set:keyOwner']=nil; quiet(70,"the old key is still Charlie's")
+-- A Save that fails never leaves a key with the wrong character: key and owner are written
+-- atomically in personalKey, so a failed or lost write keeps the previous pair intact.
 broken['set:personalKey']=true; key.content='second'; save.action(); broken['set:personalKey']=nil
-assert(values.personalKey=='synthetic-bravo' and values.keyOwner~='Delta' and settingsLine("Couldn't save the key"))
-quiet(70,'Delta never gets the old key'); who='Charlie'; quiet(70,'nor does Charlie while the save is unfinished')
-emit('Logic'); assert(panelWindow().children[3].content:find('save the key again'),panelWindow().children[3].content)
-who='Delta'; key.content='second'; save.action(); assert(values.personalKey=='second' and values.keyOwner=='Delta')
+assert(savedKey()=='synthetic-bravo' and savedOwner()=='Charlie' and settingsLine("Couldn't save the key"))
+quiet(70,'Delta never gets the old key')
+who='Delta'; key.content='second'; save.action(); assert(savedKey()=='second' and savedOwner()=='Delta')
 sends('a repeated Save works')
-who='Charlie'; broken['set:keyOwner']=nth(2); key.content='third'; save.action(); broken['set:keyOwner']=nil
-assert(values.personalKey=='third' and values.keyOwner~='Charlie' and settingsLine('not tied to this character'))
-quiet(70,'the new key waits'); who='Delta'; quiet(70,'and the old owner never sends it')
+-- A legacy unfinished PENDING pair cannot be bound via "Use key on this character"; only Save finishes it.
+values.personalKey='third'; values.keyOwner=idMod.PENDING
+who='Charlie'; quiet(70,'the unfinished key waits'); who='Delta'; quiet(70,'and the old owner never sends it')
 emit('Logic'); assert(not hasButton('Use key on this character'),'an unfinished Save offers no bind; only Save finishes it')
 -- Nor when the owner can't be read at that moment: it may be an unfinished Save.
 broken['get:keyOwner']=true; emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); broken['get:keyOwner']=nil
 assert(not hasButton('Use key on this character'))
-assert(values.keyOwner==require('identity').PENDING,'no rebind over an unreadable owner'); quiet(70,'and nothing is sent once reads recover')
+assert(savedOwner()==idMod.PENDING,'no rebind over an unreadable owner'); quiet(70,'and nothing is sent once reads recover')
 local before=#requests; test.action(); assert(#requests==before)
-who='Charlie'; key.content='third'; save.action(); assert(values.keyOwner=='Charlie')
+values.keySaving=require('sha256').hex('third')..' Charlie'
+who='Charlie'; key.content='third'; save.action(); assert(savedKey()=='third' and savedOwner()=='Charlie')
 sends('the key works once Save finishes')
 -- Writes that claim success but don't stick, and read-backs that fail, are caught too.
 lost.personalKey=true; key.content='fourth'; save.action(); lost.personalKey=nil
-assert(values.personalKey=='third' and values.keyOwner~='Charlie' and settingsLine("Couldn't save the key"))
-quiet(70,'a key write that did not stick pauses')
-key.content='fourth'; save.action(); assert(values.personalKey=='fourth' and values.keyOwner=='Charlie'); sends('recovered')
-lost.keyOwner=true; who='Delta'; key.content='fifth'; save.action(); lost.keyOwner=nil
-assert(values.personalKey=='fourth' and values.keyOwner=='Charlie' and settingsLine("Couldn't save the key"))
-quiet(70,"Delta never gets Charlie's key")
--- The key's read-back fails (each read is CheckExists then Get; Save's check of the saved keys
--- and its read of the pair being replaced make the first two reads).
-broken['get:personalKey']=nth(5,6); key.content='fifth'; save.action(); broken['get:personalKey']=nil
-assert(values.keyOwner~='Delta' and values.keyOwner~='Charlie' and settingsLine("Couldn't save the key"))
-quiet(70,'a failed key read-back pauses Delta'); who='Charlie'; quiet(70,'and Charlie')
-who='Delta'; broken['get:keyOwner']=nth(7); key.content='fifth'; save.action(); broken['get:keyOwner']=nil
--- The owner write may have landed; either way the key is only ever pending or Delta's.
-assert(values.personalKey=='fifth' and (values.keyOwner=='Delta' or values.keyOwner==require('identity').PENDING) and settingsLine('not tied'))
-key.content='fifth'; save.action(); assert(values.keyOwner=='Delta'); sends('and Save recovers')
+assert(savedKey()=='third' and savedOwner()=='Charlie' and settingsLine("Couldn't save the key"))
+key.content='fourth'; save.action(); assert(savedKey()=='fourth' and savedOwner()=='Charlie'); sends('recovered')
+-- The key's read-back fails after Save's claimed() read: reports Couldn't save the key, and
+-- the atomic record is only ever (fifth, Delta) or (fourth, Charlie), never mixed.
+who='Delta'; broken['get:personalKey']=nth(3,4); key.content='fifth'; save.action(); broken['get:personalKey']=nil
+assert(settingsLine("Couldn't save the key"))
+assert((savedKey()=='fifth' and savedOwner()=='Delta') or (savedKey()=='fourth' and savedOwner()=='Charlie'))
+key.content='fifth'; save.action(); assert(savedKey()=='fifth' and savedOwner()=='Delta'); sends('and Save recovers')
 -- Achievements go only to a picker that lists them in `accepts`, each part in its own report.
 local json=require('json')
 local function bodies(from) local out={}
@@ -916,7 +919,23 @@ do
   assert(journalled('beta'),'the first tick back reads again for beta')
   invs[94]=nil
   checkbox('beta').options.onChange(nil,nil,'beta',false); pump(120,both)
-  config.Inv,Inventory=nil,nil; invs[93]=nil
+  -- A bank snapshot collected while the beta setting is unreadable after a known (live) state
+  -- must NOT upload as live once the bank closes and the beta setting recovers to live.
+  local function bothFull(b) picker(b); return fullPicker(b) end
+  bankHeld=nil; invs[95]=nil
+  pump(120,bothFull)
+  broken['get:beta']=true
+  invs[95]=container(995,'Unknown world coins')
+  emit('InventoryUpdated',{inv={id=95}}); advance(5)
+  invs[95]=nil
+  broken['get:beta']=nil
+  local recovered=pump(120,bothFull)
+  assert(#withBank(recovered)==0,'bank snapshot collected while world was unknown must not upload as live')
+  -- Confirm a bank read after recovery to live DOES upload normally.
+  invs[95]=container(995,'Live coins'); emit('InventoryUpdated',{inv={id=95}})
+  local liveBank=withBank(pump(120,bothFull))
+  assert(#liveBank>=1 and liveBank[1].world.beta==false,'live bank uploads once read under known live world')
+  config.Inv,Inventory=nil,nil; invs[93]=nil; invs[95]=nil
   pump(30,okReply)
   -- A switch saved on retry says so in both Settings views.
   click('Open in a bigger window'); local sw3=settingsWindow()

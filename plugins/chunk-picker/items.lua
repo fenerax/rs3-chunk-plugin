@@ -182,11 +182,10 @@ end
 local bindingCache = {}
 local function binding(store)
   local name = identity.current()
-  local ok, keyOwner = store:read("keyOwner", "String")
-  local readKey, key = store:read("personalKey", "String")
+  local ok, key, keyOwner = identity.read(store)
   -- The same checked read connection() sends with: nil when the server can't be read.
   local server = store:readServer()
-  if name and #name <= 80 and ok and keyOwner == name and readKey and type(key) == "string"
+  if name and #name <= 80 and ok and keyOwner == name and type(key) == "string"
       and key ~= "" and #key <= 1024 and server then
     if type(server) == "string" and #server <= 80 then
       if bindingCache.server ~= server or bindingCache.key ~= key then
@@ -229,7 +228,9 @@ local function parse(text, name)
   local destination = value.destination
   if destination ~= nil and (type(destination) ~= "string" or #destination ~= 64
       or not destination:match("^[a-f0-9]+$")) then return nil end
-  return {id = value.id:lower(), owner = value.owner, destination = destination, next = nextEvent, events = events}
+  if value.sealed ~= nil and type(value.sealed) ~= "boolean" then return nil end
+  return {id = value.id:lower(), owner = value.owner, destination = destination,
+    next = nextEvent, events = events, sealed = value.sealed == true or nil}
 end
 -- The old single-key catalog: version 2 (several journals) or version 1 (one journal, no version
 -- field). Returns the journals and the version, or nil for anything else, which is never
@@ -274,7 +275,8 @@ end
 M.SLOT_VERSION = 4
 local function encodedSlot(journal)
   return json.encode({version = M.SLOT_VERSION, id = journal.id, owner = journal.owner,
-    destination = journal.destination, next = journal.next, events = eventRows(journal)})
+    destination = journal.destination, next = journal.next, events = eventRows(journal),
+    sealed = journal.sealed or nil})
 end
 -- A journal's storage key: itemJournal.<its id>.
 function M.slotKey(id) return M.KEY .. "." .. id end
@@ -322,6 +324,7 @@ function M.new(store)
   -- there.
   self.extras = {}
   function self:reset()
+    self:seal()
     -- The last reading: container rows (nil when unreadable), which name found each, and the
     -- snapshot name covering what was sent.
     self.worn = nil
@@ -408,15 +411,36 @@ function M.new(store)
     if #kept == 0 then return store:delete(M.INDEX) end
     return wrote(M.INDEX, json.encode(json.array(kept)))
   end
-  -- Deletes journal `id` if it still holds exactly `text` (nothing was added since), and unlists
-  -- it. True once it is gone.
+  -- Deletes a sealed (immutable) journal `id` if it still holds exactly `text`, and unlists it.
+  -- Active (unsealed) journals are never deleted by another session, because PersistentDB has no
+  -- atomic compare-and-delete against a concurrent append by the owning session.
   local function retire(id, text)
-    local readable, stored = store:read(M.slotKey(id), "String")
-    if not readable or (stored ~= nil and (stored ~= text or not store:delete(M.slotKey(id)))) then
-      return false
+    local status, stored, storedText = readSlot(store, id)
+    if status == "unreadable" or status == "foreign" then return false end
+    if status == "ok" then
+      if not stored.sealed or storedText ~= text or not store:delete(M.slotKey(id)) then
+        return false
+      end
     end
     index(nil, id)
     return true
+  end
+  -- Ends this session's ownership of its active journal: empty slots are deleted directly (no
+  -- other session writes to them), and non-empty slots are sealed so a later session can drain
+  -- and safely delete them once acknowledged.
+  function self:seal()
+    local journal = self.journal
+    if not journal or not journal.owner then return end
+    self.journal, self.slotText, self.saved = nil, nil, nil
+    if #journal.events == 0 then
+      if store:delete(M.slotKey(journal.id)) then index(nil, journal.id) end
+      return
+    end
+    journal.sealed = true
+    local encoded = encodedSlot(journal)
+    if #encoded <= M.STORE_BYTES // M.MAX_JOURNALS and index(journal.id) then
+      wrote(M.slotKey(journal.id), encoded)
+    end
   end
   local function freshId(now, name, destination)
     local taken = {}
@@ -487,7 +511,7 @@ function M.new(store)
       if id ~= self.journal.id then status, journal, text = readSlot(store, id) end
       if status == "absent" then
         index(nil, id)
-      elseif not (status == "ok" and #journal.events == 0 and retire(id, text)) then
+      elseif not (status == "ok" and journal.sealed and #journal.events == 0 and retire(id, text)) then
         count = count + 1
         if status == "unreadable" then
           self.scanAt = now + M.STORE_RETRY
@@ -556,9 +580,11 @@ function M.new(store)
     if status == "foreign" or (status == "ok" and (stored.owner ~= name or stored.destination ~= destination)) then
       return true
     end
-    if status == "absent" and #moving.events > 0
-        and not (index(moving.id) and wrote(M.slotKey(moving.id), encodedSlot(moving))) then
-      return false
+    if status == "absent" and #moving.events > 0 then
+      moving.sealed = true
+      if not (index(moving.id) and wrote(M.slotKey(moving.id), encodedSlot(moving))) then
+        return false
+      end
     end
     -- Version 1 held one journal, now moved; a version 2 catalog keeps the others.
     if version == 1 or #rest == 0 then return store:delete(M.KEY) end
@@ -573,6 +599,7 @@ function M.new(store)
     local retry = same and not self.journal.owner and self.retryAt and now >= self.retryAt
     if same and not retry then return end
     if not same then
+      self:seal()
       self.bindingOwner, self.destination = name, destination
       self:resend()
       self.lastWorn, self.lastWornEnv, self.siblings = nil, nil, {}
@@ -596,13 +623,32 @@ function M.new(store)
     self.journal.owner = name
     self:save(now)
   end
-  -- The binding's journal is full: once saved, it drains like an earlier session's, and a new
-  -- one takes its place if there is room. False when it can't.
+  -- The binding's journal is full: once room is confirmed, seal it so it drains like an earlier
+  -- session's immutable slot, and start a fresh one in its place. False when it can't.
   local function rotate(now)
     local journal = self.journal
     if not journal.owner then return false end
+    local priorText = self.slotText
     self:save(now)
     if not self.saved or not room(scan(now)) then return false end
+    journal.sealed = true
+    self:save(now)
+    if not self.saved then
+      -- Only keep appending if storage still holds the unsealed version; otherwise detach it so
+      -- nothing appends to a slot that may already be sealed on disk.
+      local status, stored = readSlot(store, journal.id)
+      if status == "ok" and not stored.sealed then
+        journal.sealed = nil
+        self.slotText = priorText
+      else
+        self.siblings[#self.siblings + 1] = {journal = journal, text = self.slotText}
+        self.journal = {id = freshId(now, journal.owner, journal.destination), owner = journal.owner,
+          destination = journal.destination, next = 1, events = {}}
+        self.slotText, self.saved = nil, false
+        return true
+      end
+      return false
+    end
     self.siblings[#self.siblings + 1] = {journal = journal, text = self.slotText}
     self.journal = {id = freshId(now, journal.owner, journal.destination), owner = journal.owner,
       destination = journal.destination, next = 1, events = {}}
@@ -772,9 +818,10 @@ function M.new(store)
     self.sentKey, self.sentAt = key, now
     if self.offered and self.offered.key == key then self.delivered = self.offered end
   end
-  -- Another journal of the binding that the picker now holds entirely leaves storage, unless its
-  -- writer (a session still running) added to it since: then only what the picker lacks stays.
-  -- True once it is gone.
+  -- Another journal of the binding that the picker now holds entirely leaves storage only if it
+  -- is sealed (immutable). An active unsealed slot may still be appended to by its owning session,
+  -- so it is kept in self.siblings (with no pending events until new ones appear) and never
+  -- deleted by another client. True once it is retired.
   local function settle(sibling, acked)
     local id = sibling.journal.id
     local status, stored, text = readSlot(store, id)
@@ -787,7 +834,9 @@ function M.new(store)
       sibling.journal, sibling.text = stored, text
       if #rest > 0 then return false end
     end
-    return (status == "absent" or status == "ok") and retire(id, sibling.text)
+    if status == "absent" then return retire(id, sibling.text) end
+    if status == "ok" and stored.sealed then return retire(id, sibling.text) end
+    return false
   end
   -- The picker's status names the last reading and journal event it holds; events it holds leave
   -- the journal. Another journal of the binding goes once it is empty, and so does an emptied

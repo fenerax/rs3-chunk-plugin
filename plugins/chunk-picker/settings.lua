@@ -179,7 +179,7 @@ function M.new(store, callbacks, options)
       end)
     end
     if self.keyStatus then
-      pcall(function() self.keyStatus.content = keyLine(store:get("personalKey", "String", "")) end)
+      pcall(function() self.keyStatus.content = keyLine(identity.key(store)) end)
     end
     if self.serverLabel then pcall(function() self.serverLabel.content = "Server: " .. store:server() end) end
     showCode()
@@ -307,7 +307,7 @@ function M.new(store, callbacks, options)
           end
           local failed = identity.switch(store, from, name)
           connectionChanged()
-          local saved = store:get("personalKey", "String", "")
+          local saved = identity.key(store)
           if failed then
             self:message(failed)
           elseif from ~= name then
@@ -320,7 +320,7 @@ function M.new(store, callbacks, options)
     section("key", function()
       -- A masked field reads back empty, so the field is visible only while pasting; a saved key is
       -- never put back into it, which keeps it out of later screenshots.
-      local saved = store:get("personalKey", "String", "")
+      local saved = identity.key(store)
       -- Kept so Save and Forget can update it; it used to say "not saved" after a good Save.
       self.keyStatus = page:AddText(keyLine(saved))
       local fieldOptions = {text = "",

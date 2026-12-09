@@ -23,7 +23,8 @@ local shading = shadingModule.new({
   end,
 })
 local warning = require("warning").new(store)
-local identity = require("identity").new(store)
+local identityModule = require("identity")
+local identity = identityModule.new(store)
 local netModule = require("net")
 local tasksModule = require("tasks")
 -- Windows and pages, created below once the callbacks they need exist.
@@ -139,7 +140,8 @@ end
 -- The server handle and key to report with, or nil, nil and the reason the panel shows instead.
 local function connection()
   if not permission() then return nil, nil, "Allow web access in the plugin's permissions to connect" end
-  local key = store:get("personalKey", "String", "")
+  local okKey, key = identityModule.read(store)
+  if not okKey then return nil, nil, identityModule.STORAGE end
   if key == "" then return nil, nil, "Open plugin Settings, paste your personal key and Save" end
   local refused = identity:check(key)
   if refused then return nil, nil, refused end
@@ -235,9 +237,9 @@ end
 -- The world (beta or live) the cached readings belong to. Achievements, items and the bank read
 -- on one world say nothing about the other, so a change drops them and reads again; journal
 -- events keep the world they were seen in. Their snapshot names carry the world too.
--- Readings taken while the setting couldn't be read belong to "unknown": once it reads beta or
--- live they are dropped and taken again too, never sent under the world found later. A setting
--- that becomes unreadable keeps the world already known (nothing is sent meanwhile).
+-- Readings taken while the setting couldn't be read belong to "unknown": even after a known
+-- state, dropping into "unknown" marks lastEnv as "unknown" so that once it reads beta or live
+-- again, every collector is reset and re-read before anything is sent.
 -- A change made while not in the game (a world hop, a loading screen) waits: the readings can
 -- only be taken again in the game, so the switch happens on the first game tick back, before
 -- anything is sent. Returns true when it switched (and changed() ran).
@@ -251,8 +253,16 @@ local function checkEnv()
   if lastEnv == nil then
     lastEnv = env
     setEnv(env)
+    return false
   end
-  if env == lastEnv or env == "unknown" then return false end
+  if env == "unknown" then
+    if lastEnv ~= "unknown" then
+      lastEnv = "unknown"
+      setEnv("unknown")
+    end
+    return false
+  end
+  if env == lastEnv then return false end
   if not playing then return false end
   lastEnv = env
   setEnv(env)
@@ -810,6 +820,7 @@ subscribe("ServerLogic", function()
   local choice = chooseReport()
   -- Read once per send, so a setting that fails between checks still can't go out as live.
   local reportWorld = handle and world()
+  if handle and not reportWorld then checkEnv() end
   if reportWorld and sync:due(now, choice.hasProgress) and net:ready(now) then
     sendReport(handle, key, reportWorld, choice)
   elseif handle then
@@ -864,6 +875,7 @@ function PluginShutdown()
   for _, s in ipairs(subscriptions) do pcall(function() s.event.Unsubscribe(s.ref) end) end
   subscriptions = {}
   net:cancel()
+  items:seal()
   panel:destroy()
   tasksWindow:destroy()
   warning:destroy()

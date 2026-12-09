@@ -137,12 +137,15 @@ eq(tracker:pending(67), nil); tracker:sync({state = "locked"}, 68); assert(track
 -- A refusal waits half an hour.
 tracker:refused(68); eq(tracker:pending(1000), nil); assert(tracker:pending(68 + 1801))
 
--- A new session starts a journal of its own; the last session's, emptied, is deleted and unlisted.
+-- A new session starts a journal of its own; after the last session ends (reset/logout), its
+-- emptied journal is deleted and unlisted.
 invs[94] = inv({slot(34828, "Gud raider shield"), slot(34832, "Gud raider axe")})
 local id = savedJournal().id
+tracker:reset()
+eq(values[items.slotKey(id)], nil, "the emptied journal is deleted on logout")
 tracker = items.new(store); tracker:login(100)
 body = tracker:pending(100); assert(body.journal.id ~= id, "a journal of its own")
-eq(values[items.slotKey(id)], nil, "the emptied journal is deleted")
+eq(values[items.slotKey(id)], nil, "the emptied journal stays gone")
 eq(json.encode(listing()), json.encode({body.journal.id}), "and unlisted")
 eq(ids(body.journal), "1:34828,2:34832", "numbered in the new journal")
 id = body.journal.id
@@ -361,25 +364,56 @@ local function drain(session, t)
 end
 local alphaId = alphaTracker.journal.id
 eq(drain(first, 464), alphaId .. ":1," .. alphaId .. ":2," .. first.journal.id .. ":1", "first")
-eq(values[slotName(alphaTracker)], nil, "the earlier journal is deleted once held")
+assert(values[slotName(alphaTracker)] ~= nil, "active unsealed journal is never deleted by another session")
 eq(drain(second, 470), alphaId .. ":1," .. alphaId .. ":2," .. second.journal.id .. ":1", "second, consistently")
+-- A draining session never deletes an active (unsealed) slot even if it reads it as empty
+-- right before the owning session appends a new worn-item event.
+invs[94] = inv({}); local liveA = items.new(store); liveA:login(472)
+local liveAKey = slotName(liveA)
+assert(values[liveAKey] ~= nil and #json.decode(values[liveAKey]).events == 0, "liveA starts empty on disk")
+local realGetString = db.GetString
+local appended = false
+db.GetString = function(selfDb, k)
+  local v = realGetString(selfDb, k)
+  if k == liveAKey and not appended then
+    appended = true
+    invs[94] = inv({slot(909, "Mid-scan amulet")})
+    liveA:readNow(473)
+    invs[94] = inv({})
+  end
+  return v
+end
+local liveB = items.new(store); liveB:login(473)
+db.GetString = realGetString
+assert(appended, "race hook ran")
+assert(values[liveAKey] ~= nil, "Client B must not delete Client A's active unsealed slot")
+eq(ids(json.decode(values[liveAKey])), "1:909", "event saved mid-scan survives")
+local liveAId = liveA.journal.id
+named[liveAId .. ":1"] = 909
+liveA:reset(); liveB:reset()
+local afterRestart = items.new(store); afterRestart:login(474)
+assert(drain(afterRestart, 474):find(liveAId .. ":1", 1, true), "mid-scan event drains after restart")
+eq(values[liveAKey], nil, "and is deleted once sealed and drained")
+afterRestart:reset()
 -- A journal its still-running session added to after another session read it: the added events
--- drain too before it is deleted.
+-- drain too; once the owning session ends and seals it, draining deletes it.
 invs[94] = inv({slot(101, "Alpha hat"), slot(105, "Alpha cape")}); alphaTracker:readNow(476)
 local third = items.new(store); third:login(477)
 invs[94] = inv({slot(101, "Alpha hat"), slot(106, "Alpha belt")}); alphaTracker:readNow(478)
 eq(ids(savedJournal(alphaTracker)), "1:101,2:102,3:105,4:106")
 for _, event in ipairs(savedJournal(alphaTracker).events) do named[alphaId .. ":" .. event[1]] = event[2] end
+alphaTracker:reset()
+assert(json.decode(values[items.slotKey(alphaId)]).sealed == true, "reset seals non-empty journal")
 eq(drain(third, 479), alphaId .. ":1," .. alphaId .. ":2," .. alphaId .. ":3," .. alphaId .. ":4", "third")
-eq(values[slotName(alphaTracker)], nil, "deleted once the picker holds all of it")
+eq(values[items.slotKey(alphaId)], nil, "sealed journal is deleted once the picker holds all of it")
 
 -- The destination hash is computed once per server and key, not on every pending() call.
 local hashes = items.bindingHashes
-for t = 490, 500 do alphaTracker:pending(t) end
+for t = 490, 500 do third:pending(t) end
 eq(items.bindingHashes, hashes, "cached")
-values.personalKey = "synthetic-alpha-key-2"; values.keyOwner = "Alpha"; alphaTracker:pending(501)
+values.personalKey = "synthetic-alpha-key-2"; values.keyOwner = "Alpha"; third:pending(501)
 eq(items.bindingHashes, hashes + 1, "a new key hashes again")
-values.personalKey = "synthetic-alpha-key"; alphaTracker:pending(502)
+values.personalKey = "synthetic-alpha-key"; third:pending(502)
 -- The world setting is part of the snapshot: a beta reading never matches a live one.
 clearJournals(); invs[94] = inv({slot(101, "Alpha hat")})
 tracker = items.new(store); tracker:login(490, "live")
@@ -401,6 +435,7 @@ for i = 1, items.MAX_JOURNALS do
   local outfit = {}; for n = 1, items.JOURNAL do outfit[n] = slot(i * 100 + n, string.rep('"', 80)) end
   invs[94] = inv(outfit); tracker = items.new(store); tracker:login(420 + i)
   eq(#savedJournal().events, items.JOURNAL); assert(#values[slotName()] <= items.STORE_BYTES // items.MAX_JOURNALS)
+  tracker:reset()
 end
 local atCapacity = journalKeys()
 as("Overflow", "synthetic-overflow-key")
@@ -429,7 +464,7 @@ as("Alpha", "synthetic-alpha-key")
 -- when the eight-journal budget is full.
 clearJournals(); fill(items.MAX_JOURNALS - 2)
 values[items.slotKey("7777777777777777")] = json.encode({version = 4, id = "7777777777777777", owner = "Alpha",
-  destination = destination(), next = 2, events = {{1, 91, "Earlier hat"}}})
+  destination = destination(), next = 2, events = {{1, 91, "Earlier hat"}}, sealed = true})
 list("7777777777777777")
 values.itemJournal = json.encode({version = 2, journals = {{id = "8888888888888888", owner = "Alpha",
   destination = destination(), next = 2, events = {{1, 92, "Catalog hat"}}}}})
