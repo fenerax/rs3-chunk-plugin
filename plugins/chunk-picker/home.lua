@@ -4,12 +4,20 @@
 -- until Back is pressed.
 --
 -- Home costs a few label writes per render. The diagnostic lines (dozens of storage checks)
--- are read only while the Diagnostics view is the one mounted, and at most every
--- M.DIAGNOSTICS_EVERY seconds.
+-- are read only while the Diagnostics view is the one mounted and on screen, and at most every
+-- M.DIAGNOSTICS_EVERY seconds. Once the ribbon closes (its layer hidden, gone or unreadable)
+-- the page is torn down and nothing is read until the next ContentLayerReady mounts it again.
 local M = {}
 M.DIAGNOSTICS_EVERY = 2
 -- actions: panelShown() -> bool, togglePanel(), openTasks(), openSettings(), syncNow().
 -- diagnostics: a diagnostics.new() view filler.
+-- Whether the content layer `parent` is still there and showing. Every read is guarded: a
+-- layer the client has torn down may throw on any field.
+function M.visible(parent)
+  if not parent then return false end
+  local ok, hidden, width, valid = pcall(function() return parent.hidden, parent.width, parent.isValid end)
+  return ok and hidden ~= true and valid ~= false and type(width) == "number"
+end
 function M.new(actions, diagnostics)
   local self = {mode = "home"}
   function self:destroy()
@@ -44,11 +52,13 @@ function M.new(actions, diagnostics)
         return
       end
       view:AddTitle("Chunk Picker")
+      -- The Show/Hide label below is fixed when built; refresh() rebuilds when this changes.
+      self.panelShown = actions.panelShown()
       self.place = view:AddText({text = "Waiting for location", height = 22, maxLines = 1})
       self.counts = view:AddText({text = "", height = 18, maxLines = 1})
       self.context = view:AddText({text = "", height = 36, maxLines = 2})
-      -- Labels are fixed when built; Show/Hide rebuilds the page on the next render.
-      view:AddSimpleButton(actions.panelShown() and "Hide panel" or "Show panel", function()
+      -- Show/Hide rebuilds the page on the next render.
+      view:AddSimpleButton(self.panelShown and "Hide panel" or "Show panel", function()
         actions.togglePanel()
         self.rebuild = true
       end, {tooltip = "The small panel on the game screen"})
@@ -80,10 +90,23 @@ function M.new(actions, diagnostics)
     self.mode = mode
     self.rebuild = true
   end
+  -- The ribbon closed: drop the page and forget the layer, so nothing more is read or drawn.
+  function self:unmount()
+    self:destroy()
+    self.parent = nil
+    self.rebuild = nil
+  end
   -- summary: access.summary's reading; now: the plugin clock.
   function self:refresh(summary, now)
     self.summary = summary
     self.now = now
+    if not self.parent then return end
+    if not M.visible(self.parent) then
+      self:unmount()
+      return
+    end
+    -- The panel was shown or hidden elsewhere (Settings, its close button): relabel the button.
+    if self.view and self.mode == "home" and actions.panelShown() ~= self.panelShown then self.rebuild = true end
     if self.rebuild then self:build() end
     if not self.view then return end
     if self.mode == "diagnostics" then

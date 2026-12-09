@@ -9,6 +9,7 @@
 -- CHUNK is the most "All active" rows one reply carries; pickers that send `allFrom` give the rest
 -- through `?from=`.
 local layout = require("layout")
+local location = require("location")
 local M = {ROWS = 12, REFRESH = 15, MIN_GAP = 3, WIDTH = 360, CHUNK = 100}
 -- Resizable: a taller window shows more rows per page. CHROME is the title bar, both button
 -- rows and the two header lines.
@@ -23,6 +24,9 @@ M.VIEWS = {
   {"done", "Completed", "Chunk tasks: completed", "Tasks finished in the last 7 days"},
 }
 M.CHECKING = "Checking tasks for this chunk…"
+-- "Here" with no chunk to show it for: an unmapped instance, or no location read yet.
+M.INSTANCE = "In an instance: Here tasks wait until you leave it."
+M.NO_LOCATION = "Waiting for your location."
 -- Rows that fit a window `height` tall.
 function M.rowsFor(height)
   return math.max(M.MIN_ROWS, math.min(M.MAX_ROWS, math.floor((height - M.CHROME) / M.ROW)))
@@ -86,8 +90,9 @@ end
 -- rows, the page and page count, the `from` to ask for when the page is outside the rows held
 -- (pickers that page "all" with `allFrom`), and the status line.
 -- `chunk` is the chunk the player is in now (a string), or nil when not known: "Here" shows
--- nothing from another chunk while this one's list is on its way.
-function M.page(list, view, page, message, size, chunk)
+-- rows only for that very chunk, nothing while this one's list is on its way, and nothing at all
+-- without a chunk. `reason` is location.read's reason, so an unmapped instance says so.
+function M.page(list, view, page, message, size, chunk, reason)
   size = size or M.ROWS
   if not list then return message or "Loading tasks…", {}, 1, 1, nil, "" end
   if view == "done" then
@@ -108,12 +113,18 @@ function M.page(list, view, page, message, size, chunk)
     return "No saved task list yet. Open your tasks in the picker once.", {}, 1, 1, nil, message or ""
   end
   local here = view == "here"
+  -- No chunk of our own (an unmapped instance, or not read yet): the last chunk's rows would
+  -- be wrong here, so show none.
+  if here and not chunk then
+    return reason == location.HIDDEN and M.INSTANCE or M.NO_LOCATION, {}, 1, 1, nil, message or ""
+  end
   if here and not list.hereKnown then
     return "Waiting for your location in the picker.", {}, 1, 1, nil, message or ""
   end
   -- The picker's "Here" is for the chunk it last accepted; after a border crossing that is the
-  -- previous chunk until the next report and task reply land.
-  if here and chunk and list.chunkId and list.chunkId ~= chunk then
+  -- previous chunk until the next report and task reply land. A reply that names no chunk
+  -- can't be matched, so it waits too.
+  if here and list.chunkId ~= chunk then
     return M.CHECKING, {}, 1, 1, nil, message or ""
   end
   local shown, total = here and list.here or list.all, here and list.hereCount or list.allCount
@@ -172,7 +183,9 @@ function M.new(store, options)
     end
   end
   -- Once a second: follow moves and resizes, and rebuild a window whose root stopped working.
-  function self:savePosition()
+  -- `rebuilding`: the caller is about to rebuild anyway (a view or pager change), so a drag or
+  -- resize that just ended is kept at once instead of after the usual second.
+  function self:savePosition(rebuilding)
     if not self.window then return end
     local x, y, w, h = layout.geometry(self.window)
     if not x then
@@ -184,6 +197,9 @@ function M.new(store, options)
     -- progress isn't interrupted.
     if w == self.w and h == self.h then
       self.pending = nil
+    elseif rebuilding then
+      store:set("tasksW", "Int", w)
+      store:set("tasksH", "Int", h)
     elseif self.pending and self.pending.w == w and self.pending.h == h then
       store:set("tasksW", "Int", w)
       store:set("tasksH", "Int", h)
@@ -219,14 +235,21 @@ function M.new(store, options)
     self.page = page
     self.dirty = true
   end
-  -- Where a window that was never moved opens: beside the panel when it is shown.
-  local function defaultPosition()
-    local x, y, width = nil, nil, nil
-    if options.anchor then x, y, width = options.anchor() end
-    if type(x) == "number" and type(y) == "number" and type(width) == "number" then
-      return x + width + M.GAP, y
+  -- Where a window `width` wide that was never moved opens on a layer `parentWidth` wide:
+  -- right of the panel when it fits there, else left of it when that fits, else right and
+  -- clamped onto the screen by layout.fit. Without a panel, the fixed default.
+  local function defaultPosition(width, parentWidth)
+    local x, y, panelWidth = nil, nil, nil
+    if options.anchor then x, y, panelWidth = options.anchor() end
+    if type(x) ~= "number" or type(y) ~= "number" or type(panelWidth) ~= "number" then
+      return M.LEFT, M.TOP
     end
-    return M.LEFT, M.TOP
+    local right = x + panelWidth + M.GAP
+    if right + width > parentWidth then
+      local left = x - width - M.GAP
+      if left >= 0 then return left, y end
+    end
+    return right, y
   end
   function self:build()
     self:destroy()
@@ -239,7 +262,7 @@ function M.new(store, options)
       local height = math.max(M.CHROME + M.MIN_ROWS * M.ROW,
         math.min(store:get("tasksH", "Int", M.CHROME + M.ROWS * M.ROW), parent.height))
       self.rows = M.rowsFor(height)
-      local defaultX, defaultY = defaultPosition()
+      local defaultX, defaultY = defaultPosition(width, parent.width)
       local x, y = layout.fit(store:get("tasksX", "Int", defaultX), store:get("tasksY", "Int", defaultY),
         width, height, parent.width, parent.height)
       local window = prettyui.Window.new(parent, {title = "Chunk tasks",
@@ -286,12 +309,17 @@ function M.new(store, options)
     self:savePosition()
   end
   -- list: the picker's task list (or nil), message: a connection or task-list note, chunk: the
-  -- chunk the player is in now (a string, or nil).
-  function self:render(list, message, chunk)
+  -- chunk the player is in now (a string, or nil), reason: location.read's reason without one.
+  function self:render(list, message, chunk, reason)
     self.dirty = nil
-    if self.rebuild and self.window then self:build() end
+    if self.rebuild and self.window then
+      -- Keep where the player just dragged it before tearing it down (savePosition may
+      -- itself rebuild a window whose root stopped working).
+      self:savePosition(true)
+      if self.rebuild then self:build() end
+    end
     if not self.window or not self.lines then return end
-    local head, lines, page, pages, want, status = M.page(list, self.view, self.page, message, #self.lines, chunk)
+    local head, lines, page, pages, want, status = M.page(list, self.view, self.page, message, #self.lines, chunk, reason)
     self.page, self.pages = page, pages
     self.wantFrom = want
     -- Show or hide the pager on the next tick; its buttons exist only while there are pages.

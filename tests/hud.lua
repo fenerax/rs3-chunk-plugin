@@ -117,6 +117,37 @@ values.warnLocked=false; warning:update(at(12850),18); warning:update(at(12851),
 uiReady=false; warning:roll(status,20); eq(toasts(),3); uiReady=true
 warning:roll(status,21); n,t=toasts(); eq(n,4); eq(t.title,'Roll waiting'); eq(t.children[1].content,'Choose Draynor in the picker')
 warning:roll(status,22); warning:reset(); warning:roll(status,23); eq(toasts(),4,'the same roll never repeats')
+-- Standing still: the picker locking the chunk you're in (an undone unlock) never says you walked in.
+local still=require('warning').new(store); local base=toasts()
+still:update(at(12850),30)
+still:update(access.resolve({chunk=12850,floor=0},{state='locked',chunkId='12850'},names),31)
+eq(toasts(),base,'an undone unlock while standing still stays quiet')
+still:update(at(12851),32); eq(toasts(),base,'locked to locked after it stays quiet')
+still:update(at(12850),33); still:update(at(12851),34); eq(toasts(),base+1,'a real crossing still toasts'); still:destroy()
+-- No UI layer while crossing: the toast waits, naming the chunk crossed into, even when the
+-- player steps back out or walks on before the layer returns.
+local late=require('warning').new(store); base=toasts()
+late:update(at(12850),40); uiReady=false; late:update(at(12851),41); late:update(at(12850),42); eq(toasts(),base)
+uiReady=true; late:update(at(12850),43)
+local n3,t3=toasts(); eq(n3,base+1,'stepping back before the layer returns keeps the toast'); eq(t3.children[1].content,'Al Kharid is locked')
+late:update(at(12850),49); assert(t3.destroyed)
+uiReady=false; late:update(at(12851),50); late:update(at(12594),51); uiReady=true; late:update(at(12594),52)
+n3,t3=toasts(); eq(n3,base+2); eq(t3.children[1].content,'Al Kharid is locked','names the chunk crossed into, not the one after')
+uiReady=false; late:update(at(12850),58); late:update(at(12851),59); late:reset(); uiReady=true; late:update(at(12851),60)
+eq(toasts(),base+2,'reset drops a pending toast')
+uiReady=false; late:update(at(12850),61); late:update(at(12851),62); late:destroy(); uiReady=true; late:update(at(12851),63)
+eq(toasts(),base+2,'destroy drops a pending toast')
+-- A newer toast replaces a pending one.
+uiReady=false; late:update(at(12850),64); late:update(at(12851),65); uiReady=true
+late:roll({pendingRoll={{chunkId='77',chunkName='Fresh'}}},66); n3,t3=toasts(); eq(n3,base+3); eq(t3.title,'Roll waiting')
+late:update(at(12851),67); eq(toasts(),base+3,'the replaced toast never shows late'); late:destroy()
+-- Another picker or character (reset(true)) forgets the rolls already shown; a world hop doesn't.
+local rolls=require('warning').new(store); base=toasts()
+rolls:roll(status,70); rolls:reset(); rolls:roll(status,71); eq(toasts(),base+1)
+rolls:reset(true); rolls:roll(status,72); eq(toasts(),base+2,'a new picker identity toasts its roll again'); rolls:destroy()
+-- The name cache forgets everything on clear(), and reads the same reply again after it.
+local fresh=access.names(); fresh:remember(status); fresh:clear(); eq(fresh:get(12850),nil); eq(fresh:get('12339'),nil)
+fresh:remember(status); eq(fresh:get(12850),'Lumbridgeb')
 
 -- Panel: compact layout, top-left, palette colour, clamped in place on a resize.
 local panelModule=require('panel')
@@ -135,6 +166,9 @@ eq(pw.children[1].content,'Al Kharid · Locked'); eq(pw.children[1].rgba,0xFF3B3
 eq(pw.children[3].content,'Roll waiting: Draynor; Pat: Varrock')
 local x,y,w=panel:geometry(); assert(x==16 and y==40 and w==panelModule.WIDTH)
 -- A smaller client window: moved in place, never torn down.
+-- geometry() reads where the panel is now, falling back to its saved place.
+pw.root:SetPos(700,120); x,y,w=panel:geometry(); assert(x==700 and y==120 and w==panelModule.WIDTH,'live panel geometry')
+local savedRootX=pw.root.x; pw.root.x=nil; x,y=panel:geometry(); assert(x==16 and y==40,'saved fallback'); pw.root.x=savedRootX
 pw.root:SetPos(1300,850); layer=component(nil,{width=800,height=600})
 panel:clamp(); assert(not pw.destroyed and pw.root.x==800-pw.root.width and pw.root.y==600-pw.root.height)
 eq(values.panelX,pw.root.x); eq(values.panelY,pw.root.y)
@@ -176,6 +210,24 @@ for i=26,60 do home:refresh(s,i) end; eq(lineReads,reads,'Back stops the diagnos
 -- Reopening the ribbon always starts on Home.
 find(back,'Diagnostics').action(); home:refresh(s,61); home:mount(layer); reads=lineReads
 for i=62,80 do home:refresh(s,i) end; eq(lineReads,reads); home:destroy()
+-- Closing the ribbon (its layer hidden, invalid or unreadable) stops every diagnostic read and
+-- tears the page down until the next mount.
+local ribbon=component(nil,{width=400,height=500})
+home:mount(ribbon); find(views[#views],'Diagnostics').action(); home:refresh(s,100); dv=views[#views]
+eq(dv.children[1].content,'Diagnostics'); reads=lineReads
+ribbon.hidden=true; for i=101,140 do home:refresh(s,i) end
+eq(lineReads,reads,'no diagnostic reads while the ribbon is closed')
+assert(dv.destroyed and home.view==nil and home.parent==nil); eq(home:describe(),'not open')
+local reopened=component(nil,{width=400,height=500}); home:mount(reopened); assert(find(views[#views],'Diagnostics'),'reopening starts on Home')
+find(views[#views],'Diagnostics').action(); home:refresh(s,141); dv=views[#views]; reads=lineReads
+reopened.width=nil; setmetatable(reopened,{__index=function() error('layer destroyed') end})
+for i=142,160 do home:refresh(s,i) end; eq(lineReads,reads,'an unreadable layer counts as closed'); assert(dv.destroyed)
+local gone=component(nil,{width=400,height=500}); home:mount(gone); local gv=views[#views]
+gone.isValid=false; home:refresh(s,161); assert(gv.destroyed and home.view==nil,'an invalid layer counts as closed')
+-- Show/Hide follows a change made elsewhere (Settings, or the panel's own close button).
+values.showPanel=nil; home:mount(layer); local hv2=views[#views]; assert(find(hv2,'Hide panel'))
+values.showPanel=false; home:refresh(s,170); assert(hv2.destroyed and find(views[#views],'Show panel'),'relabelled after an outside change')
+values.showPanel=nil; home:refresh(s,171); assert(find(views[#views],'Hide panel')); home:destroy()
 
 -- Tasks window: view and pager rows, level first, instant redraw, "Here" after a crossing.
 local tasks=require('tasks')
@@ -221,4 +273,27 @@ win.root:SetPos(1200,800); layer=component(nil,{width=900,height=700}); tw:clamp
 assert(not win.destroyed and win.root.x==900-win.root.width and values.tasksX==win.root.x)
 win.root.x=nil; tw:tick(); assert(win.destroyed and windows[#windows]~=win,'a broken root heals')
 tw:destroy()
+-- Placement: right of the panel when it fits, else left of it, else clamped on screen.
+values.tasksView='here'; values.tasksX,values.tasksY,values.tasksW,values.tasksH=nil,nil,nil,nil
+layer=component(nil,{width=1400,height=900})
+local ax,ay,aw=1000,60,300
+local placed=tasks.new(store,{anchor=function() return ax,ay,aw end})
+placed:build(); eq(windows[#windows].options.x,1000-tasks.WIDTH-tasks.GAP,'left of a panel near the right edge'); eq(windows[#windows].options.y,60)
+placed:destroy(); ax=100; placed:build(); eq(windows[#windows].options.x,100+300+tasks.GAP,'right of the panel when it fits')
+placed:destroy(); ax,aw=50,1300; placed:build(); eq(windows[#windows].options.x,1400-tasks.WIDTH,'no room either side: clamped'); placed:destroy()
+-- "Here" without a chunk of its own (an unmapped instance) clears the last chunk's rows.
+local hereList={ready=true,hereKnown=true,chunkId='12850',here={{label='Mine copper',category='Skills',level=5}},all={},hereCount=1,allCount=0}
+local here=tasks.new(store,{}); here:build(); win=windows[#windows]
+here:render(hereList,nil,'12850'); eq(win.children[6].content,'[5] Skills · Mine copper')
+here:render(hereList,nil,nil,require('location').HIDDEN)
+eq(win.children[4].content,tasks.INSTANCE); eq(win.children[6].content,'','no stale Here rows in an unmapped instance')
+here:render(hereList,nil,nil); eq(win.children[4].content,tasks.NO_LOCATION)
+-- A drag or resize just before a view change is kept by the rebuild, not undone.
+win.root:SetPos(500,300); win.root:SetSize(420,400)
+find(win,'All').action(); here:render(hereList,nil,nil); local moved=windows[#windows]
+assert(win.destroyed and moved~=win and find(moved,'• All'))
+eq(moved.options.x,500,'dragged x kept'); eq(moved.options.y,300,'dragged y kept')
+eq(moved.options.width,420,'resized width kept'); eq(moved.options.height,400,'resized height kept')
+eq(values.tasksX,500); eq(values.tasksY,300); eq(values.tasksW,420); eq(values.tasksH,400)
+here:destroy()
 print('hud tests passed')

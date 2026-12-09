@@ -228,10 +228,11 @@ allowed=false; emit('OptionalPermissionChanged',{permissionName='httpAccess',ena
 req.callback({responseCode=200,data='{"state":"unlocked","chunkId":"13613"}'})
 forget.action(); assert(values.personalKey==nil and values.keyOwner==nil); assert(keyStatus()=='Personal key: not saved', keyStatus())
 assert(values.personalKey_home=='homekey') -- Forget leaves the other server's key
--- The ribbon opens on the Home page (no status now: just the remembered name); Diagnostics
--- replaces it on the next tick.
+-- The ribbon opens on the Home page (no status now, and the forgotten key took the picker's
+-- chunk names with it); Diagnostics replaces it on the next tick.
+emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
 emit('ContentLayerReady',{component=root}); local homeView=views[#views]
-assert(homeView.children[1].content=='Chunk Picker' and homeView.children[2].content=='Nardah',tostring(homeView.children[2].content)..' | '..tostring(homeView.children[1].content))
+assert(homeView.children[1].content=='Chunk Picker' and homeView.children[2].content=='Chunk 13613',tostring(homeView.children[2].content)..' | '..tostring(homeView.children[1].content))
 for _,c in ipairs(homeView.children) do if c.content=='Diagnostics' then c.action() end end
 emit('Logic'); assert(homeView.destroyed and views[#views].children[1].content=='Diagnostics')
 -- The console stays quiet until the player asks: Print to console prints the diagnostics.
@@ -244,6 +245,13 @@ for _,c in ipairs(views[#views].children) do
   if text:find('^Keys by server:') then keysLine=text end
 end
 assert(keysLine=='Keys by server: home=set, scratch=not set',keysLine)
+-- Hiding the panel from Settings while Home is open relabels Home's button on the next tick.
+local function homeLabel(label) for _,c in ipairs(views[#views].children) do if c.content==label then return c end end end
+for _,c in ipairs(views[#views].children) do if c.content=='Back' then c.action() end end; emit('Logic')
+assert(homeLabel('Hide panel'),'back on Home')
+checkbox('showPanel').options.onChange(nil,nil,'showPanel',false); emit('Logic')
+assert(homeLabel('Show panel') and not homeLabel('Hide panel'),'the label follows Settings')
+checkbox('showPanel').options.onChange(nil,nil,'showPanel',true); emit('Logic'); assert(homeLabel('Hide panel'))
 -- A smaller client window moves the panel back on screen in place, without rebuilding it.
 local old=panelWindow(); old.root:SetPos(1200,700); root=component(nil,{width=800,height=600}); emit('WindowSizeChanged')
 assert(not old.destroyed and panelWindow()==old and old.root.x==800-old.root.width and values.panelX==old.root.x)
@@ -391,10 +399,17 @@ end
 local function settingsLine(text) for _,c in ipairs(settings.children) do if (c.content or ''):find(text) then return true end end end
 advance(70); local inflight=last()
 who='Bravo'
--- The reply to a request sent before the switch still lands, and nothing follows it.
-inflight.callback({responseCode=200,data='{"state":"locked","chunkId":"13613"}'})
+-- The reply to a request sent before the switch still lands, and nothing follows it. Its
+-- status belongs to the old character: no name from it, and no roll toast.
+local rollsBefore=0; for _,b in ipairs(windows) do if b.title=='Roll waiting' then rollsBefore=rollsBefore+1 end end
+inflight.callback({responseCode=200,data='{"state":"locked","chunkId":"13613","chunkName":"Stale name",'..
+  '"pendingRoll":[{"chunkId":"99","chunkName":"Elsewhere"}]}'})
 quiet(400,'no report or task fetch for another character')
 emit('Logic'); assert(panelWindow().children[3].content:find('another character'),panelWindow().children[3].content)
+for _,b in ipairs(windows) do if b.title=='Roll waiting' then rollsBefore=rollsBefore-1 end end
+assert(rollsBefore==0,"a paused character's stale status toasts nothing")
+-- Another character forgets the last one's chunk names.
+assert(panelWindow().children[1].content=='Chunk 13613',panelWindow().children[1].content)
 local before=#requests; test.action(); assert(#requests==before)
 who=''; quiet(70,'an empty name waits'); emit('Logic'); assert(panelWindow().children[3].content:find('Waiting for your character'))
 who,valid='Alpha',false; quiet(70,'an invalid entity waits'); valid=true
@@ -647,6 +662,25 @@ bankHeld=nil; local fresh=function(b) local r=fullPicker(b); if not (b and b.ban
 homeButton('Sync now').action(); assert(#withBank(pump(30,fresh))==1,'the forgotten bank goes again')
 var=nil; invs[95],invs[623]=nil,nil
 config.Inv,Inventory=nil,nil
+-- A refused key ends Sync now at once: its problem shows instead of "Syncing…", and another
+-- press says what is wrong rather than starting again.
+-- A picker that can't be reached during a Sync now says so, rather than "Syncing…".
+homeButton('Sync now').action(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+assert(panelWindow().children[3].content=='Syncing…',panelWindow().children[3].content)
+pump(10,function() return {responseCode=503,data='{}'} end)
+emit('Draw',{timeDeltaSecs=0.5}); emit('Logic')
+assert(panelWindow().children[3].content=="Can't reach the picker; retrying",panelWindow().children[3].content)
+homeButton('Sync now').action(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+pump(20,function() return {responseCode=401,data='{"message":"no"}'} end)
+emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+assert(panelWindow().children[3].content=='Key not accepted; paste a new key in Settings',panelWindow().children[3].content)
+click('Sync now'); assert(settingsLine('Key not accepted'),'Sync now names the refused key')
+emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+assert(panelWindow().children[3].content=='Key not accepted; paste a new key in Settings','still no Syncing…')
+-- A key that needs the player (here: no permission) also comes before Syncing…
+allowed=false; click('Sync now'); assert(settingsLine('Allow web access'),'Sync now names the missing permission')
+allowed=true
+emit('GameStateChanged',{newState=10}); emit('GameStateChanged',{newState=30}); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
 -- Closing stays closed; logging out and back in keeps it closed.
 tw=tasksWindow(); tw.options.onClose(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); assert(tw.destroyed and values.tasksWindow==false)
 -- A Hub build lists one server: no server buttons, and the beta tick starts off.

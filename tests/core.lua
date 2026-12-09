@@ -20,6 +20,11 @@ local p,why=location.read(); eq(p,nil); eq(why,'Instance (location hidden)'); eq
 World.GetRegionSourceForCoordGrid=function() return {mapSquareX=50,mapSquareZ=50,level=1} end
 -- A mapped instance reports the real chunk, flagged so the panel can say why shading is hidden.
 p=location.read(); eq(p.chunk,12850); eq(p.instance,true); eq(location.signature(p),'50:50:1')
+-- A source the client returns that isn't a world-map square is an unmapped instance too.
+World.GetRegionSourceForCoordGrid=function() return {mapSquareX=-1,mapSquareZ=50,level=0} end
+p,why=location.read(); eq(p,nil); eq(why,location.HIDDEN)
+World.GetRegionSourceForCoordGrid=function() return {} end
+p,why=location.read(); eq(p,nil); eq(why,location.HIDDEN)
 World.GetRegionSourceForCoordGrid=function() error('not mapped') end
 p,why=location.read(); eq(p,nil); eq(why,location.HIDDEN)
 World.IsRegion=nil; p,why=location.read(); eq(p,nil); eq(why,'Instance check unavailable')

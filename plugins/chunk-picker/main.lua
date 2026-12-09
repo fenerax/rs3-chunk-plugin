@@ -125,9 +125,30 @@ local function connection()
   if not ok or not handle then return nil, nil, "Choose a manifest server in Settings" end
   return handle, key
 end
+-- A Sync now is in progress until the next ordinary report lands (or the connection fails).
+local syncing = false
+-- The server and character the cached names and seen rolls belong to.
+local pickerServer, pickerCharacter = nil, nil
+-- Another server, key or character: what the last picker said (chunk names, rolls already
+-- toasted) must not show for this one.
+local function forgetPicker()
+  chunkNames:clear()
+  warning:reset(true)
+end
+-- Called every game tick: a server switch or a different character forgets the picker's
+-- names and rolls. A character name that can't be read yet (loading) changes nothing.
+local function checkPicker()
+  local server = store:server()
+  local character = require("identity").current()
+  if pickerServer ~= nil and server ~= pickerServer then forgetPicker() end
+  if character and pickerCharacter and character ~= pickerCharacter then forgetPicker() end
+  pickerServer = server
+  if character then pickerCharacter = character end
+end
 local function changed()
   net:reset()
   sync:reset()
+  syncing = false
   -- Resend progress after reconnect/server/world changes; leave its review to the picker.
   if playing then
     progress:reset()
@@ -148,10 +169,13 @@ end
 -- SYNC_NOW_GAP seconds apart, so they stay inside the picker's rate limit.
 local lastDiagnostics = nil  -- when diagnostics last reached the picker
 local syncNowAt = -1000      -- the last Sync now press that counted
-local syncing = false        -- a Sync now is in progress until the next ordinary report lands
 -- Returns a short line for whoever pressed it (Settings shows it; Home shows "Syncing…").
+-- A connection that can't send says what it needs instead of "Syncing…".
 local function syncNow()
   if not playing then return "Log in to sync" end
+  local _, _, message = connection()
+  if message then return message end
+  if net.blocked then return "Key not accepted; paste a new key in Settings" end
   if now - syncNowAt < SYNC_NOW_GAP then return "Already syncing; try again in a few seconds" end
   syncNowAt = now
   syncing = true
@@ -170,12 +194,18 @@ panel = require("panel").new(store, {
   openSettings = function() settingsWindow:open() end,
 })
 local settingsCallbacks = {
-  connectionChanged = changed,
+  -- A key saved, forgotten or moved, or another server: a different picker identity.
+  connectionChanged = function()
+    forgetPicker()
+    changed()
+  end,
   openWindow = function() settingsWindow:open() end,
   syncNow = syncNow,
   settingChanged = function(name)
     if name == "showPanel" then
       panel:build()
+      -- Home's Show/Hide panel label is fixed when built; relabel it now.
+      if home.view then home.rebuild = true end
     elseif name:find("^shade") then
       shading:update(position, net.status, now)
     elseif RECONNECT_SETTINGS[name] then
@@ -284,15 +314,16 @@ home = require("home").new({
 -- least means nothing is reaching the picker), `activity` is passing. Both are nil when all is
 -- well, so a healthy panel says nothing about the connection. HTTP codes and the clock check
 -- stay in Diagnostics. `message` is connection()'s setup reason, if any.
+-- A problem always comes before "Syncing…", which only ever describes a healthy connection.
 local function connectionLines(message)
   if message then return message, nil end
-  if net.payloadWarning then return "Some progress is too large to send; see Diagnostics", nil end
-  if syncing then return nil, "Syncing…" end
-  if net.status or not playing then return nil, nil end
   if net.blocked then return "Key not accepted; paste a new key in Settings", nil end
-  if net.failures > 0 then
+  if net.payloadWarning then return "Some progress is too large to send; see Diagnostics", nil end
+  if playing and not net.status and net.failures > 0 then
     return net.message:find("slow down") and "Picker is busy; retrying soon" or "Can't reach the picker; retrying", nil
   end
+  if syncing then return nil, "Syncing…" end
+  if net.status or not playing then return nil, nil end
   if net.message:find("unavailable") then return "Picker reply incomplete; retrying", nil end
   -- A key is saved and the first answer is on its way.
   return nil, "Connecting…"
@@ -301,13 +332,18 @@ end
 local function renderTasks()
   local _, _, message = connection()
   tasksWindow:render(not message and net.tasks or nil, message or net.tasksMessage,
-    position and tostring(position.chunk) or nil)
+    position and tostring(position.chunk) or nil, reason)
 end
 -- Redraws the panel, the Tasks window and the Home page from the current state.
 local function render()
-  chunkNames:remember(net.status)
-  chunkNames:remember(net.tasks)
   local _, _, message = connection()
+  -- A blocked connection or one that needs the player ends a Sync now; its problem shows.
+  if message or net.blocked then syncing = false end
+  -- Only a connection that may send is trusted: a paused character's status names nothing.
+  if not message then
+    chunkNames:remember(net.status)
+    chunkNames:remember(net.tasks)
+  end
   local problem, activity = connectionLines(message)
   local summary = access.summary({position = position, reason = reason,
     status = not message and net.status or nil, names = chunkNames,
@@ -462,6 +498,8 @@ local function onReply(choice, reported, ok, payload, status, code)
     end
     return
   end
+  -- A refused key ends a Sync now at once, so its problem shows instead of "Syncing…".
+  if code == 401 then syncing = false end
   -- A refused standalone part backs off that sender; ordinary reports just retry.
   if not REFUSED[code] or not payload then return end
   for _, entry in ipairs(STANDALONE) do
@@ -515,7 +553,8 @@ subscribe("ServerLogic", function()
     if ok and available then enterGame() else return end
   end
   readAll()
-  local handle, key = connection()
+  checkPicker()
+  local handle, key, message = connection()
   local choice = chooseReport()
   -- Read once per send, so a setting that fails between checks still can't go out as live.
   local reportWorld = handle and world()
@@ -525,10 +564,12 @@ subscribe("ServerLogic", function()
     maybeFetchTasks(handle, key)
   end
   shading:update(position, net.status, now)
-  -- The toast follows the same reading as the panel: this chunk's status, or its `nearby` row.
-  chunkNames:remember(net.status)
-  warning:update(access.resolve(position, net.status, chunkNames), now)
-  warning:roll(net.status, now)
+  -- The toast follows the same reading as the panel: this chunk's status, or its `nearby` row,
+  -- and only from a connection that may send (never a paused character's last status).
+  local status = not message and net.status or nil
+  chunkNames:remember(status)
+  warning:update(access.resolve(position, status, chunkNames), now)
+  warning:roll(status, now)
   render()
 end)
 -- Draw supplies a documented elapsed time even when the Lua os library is absent.

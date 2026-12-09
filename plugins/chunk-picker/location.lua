@@ -32,7 +32,9 @@ function M.read()
       local mapped, source = pcall(World.GetRegionSourceForCoordGrid, grid)
       if not mapped or not source then return nil, M.HIDDEN end
       local position = M.fromGrid(source)
-      if position then position.instance = true end
+      -- A source the client gave but that isn't a world-map square is still an unmapped instance.
+      if not position then return nil, M.HIDDEN end
+      position.instance = true
       return position, "Waiting for location"
     end
     return M.fromGrid(grid), "Waiting for location"

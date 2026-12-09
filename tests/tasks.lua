@@ -14,8 +14,18 @@ assert(#list.all == 2, 'a row without a text label is dropped')
 -- Level first, so a narrow window cuts the end of the label rather than the level.
 assert(tasks.row(list.all[1]) == '[5] Skills · Mine copper' and tasks.row(list.all[2]) == 'Extra · Visit Nardah')
 
-local head, rows, _, _, _, note = tasks.page(list, 'here', 1)
+local head, rows, _, _, _, note = tasks.page(list, 'here', 1, nil, 12, '13613')
 assert(head == 'Here: 1 task' and #rows == 1 and note == '', head)
+-- No chunk of our own (an unmapped instance, or not read yet): never the last chunk's rows.
+head, rows = tasks.page(list, 'here', 1)
+assert(head == tasks.NO_LOCATION and #rows == 0, head)
+head, rows = tasks.page(list, 'here', 1, nil, 12, nil, require('location').HIDDEN)
+assert(head == tasks.INSTANCE and #rows == 0, head)
+assert(tasks.page(list, 'all', 1) == 'All active: 3', 'All needs no chunk')
+-- A reply that names no chunk can't be matched to this one.
+local unnamed = tasks.list({v = 1, ready = true, hereKnown = true, here = {{label = 'Old row'}}, all = {}, hereCount = 1, allCount = 0})
+head, rows = tasks.page(unnamed, 'here', 1, nil, 12, '13613')
+assert(head == tasks.CHECKING and #rows == 0, head)
 -- "Here" from another chunk is never shown after a crossing; this chunk's list is on its way.
 head, rows = tasks.page(list, 'here', 1, nil, 12, '13614')
 assert(head == tasks.CHECKING and #rows == 0, head)
@@ -34,7 +44,7 @@ assert(h == 'All active: 130 · 9 / 9' and n == 'showing the first 100', h)
 -- A taller window pages by its own row count.
 h, r, page, pages = tasks.page(parsed, 'all', 2, nil, 20)
 assert(#r == 20 and r[1] == 'Skills · Task 21' and pages == 5, h)
-h, r = tasks.page(parsed, 'here', 1)
+h, r = tasks.page(parsed, 'here', 1, nil, 12, '13613')
 assert(h == 'Waiting for your location in the picker.' and #r == 0)
 assert(parsed.allFrom == nil, 'an older picker sends no allFrom, so paging stays within the first 100')
 
@@ -61,13 +71,14 @@ assert(#r == 0 and want == 0, h)
 h, r, page, pages, want = tasks.page(chunk(150, 300), 'all', 12, nil, 12)
 assert(want == 44, tostring(want))
 -- The Here view is never paged by the picker.
-assert(select(5, tasks.page(rest, 'here', 1)) == nil)
+assert(select(5, tasks.page(rest, 'here', 1, nil, 12, '13613')) == nil)
 for _, bad in ipairs({-1, 1.5, '3'}) do assert(tasks.list({v = 1, ready = true, allFrom = bad}).allFrom == nil, tostring(bad)) end
 
 -- Not ready, stale, empty and still loading.
 assert(tasks.page(tasks.list({v = 1, ready = false}), 'all', 1) == 'No saved task list yet. Open your tasks in the picker once.')
 local stale = tasks.list({v = 1, ready = true, stale = true, hereKnown = true, here = {}, all = {}, hereCount = 0, allCount = 0})
-assert(select(6, tasks.page(stale, 'here', 1)) == 'saved before your last change')
+assert(select(6, tasks.page(tasks.list({v = 1, ready = true, stale = true, hereKnown = true, chunkId = '1', here = {},
+  all = {}, hereCount = 0, allCount = 0}), 'here', 1, nil, 12, '1')) == 'saved before your last change')
 h, r, page, pages, want, n = tasks.page(stale, 'all', 1, 'picker asked to slow down')
 assert(h == 'No active tasks.' and n == 'saved before your last change · picker asked to slow down', n)
 assert(tasks.page(nil, 'here', 1) == 'Loading tasks…')

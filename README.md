@@ -32,11 +32,13 @@ RuneScape is a trademark of Jagex Ltd.
   glow walls are in Settings, and a look can be shared as a short code.
 - **Toasts:** a short one-line notice at the top of the screen when you step
   from an unlocked chunk into a locked one, and when a roll is waiting. Logging
-  in, hopping worlds or walking on through locked chunks stays quiet.
+  in, hopping worlds, walking on through locked chunks or undoing an unlock in
+  the picker while you stand still stays quiet.
 - **Chunk tasks window:** **Here** lists the active tasks in your current chunk,
   **All** lists every active task, and **Completed** lists the tasks you finished
-  in the last 7 days. Rows start with the level, and **Prev** / **Next** page
-  through long lists.
+  in the last 7 days. **Here** stays empty inside an instance the plugin can't
+  map back to a real chunk. Rows start with the level, and **Prev** / **Next**
+  page through long lists.
 - **Progress reports:** skill levels and XP, finished or started quests, and
   completed achievements (Achievement Diaries included), sent to the picker. The
   picker decides what to do with them; the plugin never unlocks a chunk or ticks

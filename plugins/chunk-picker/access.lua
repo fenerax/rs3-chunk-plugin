@@ -65,6 +65,10 @@ function M.names()
     end
   end
   function self:get(chunk) return chunk ~= nil and self.map[tostring(chunk)] or nil end
+  -- Another picker or character: names learned from the last one are dropped.
+  function self:clear()
+    self.map, self.count, self.last = {}, 0, nil
+  end
   return self
 end
 

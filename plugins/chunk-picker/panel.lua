@@ -44,9 +44,12 @@ function M.new(store, actions)
     remember(x, y, "yes")
   end
   -- x, y and width of the expanded or collapsed panel, or nil when it isn't shown; the Tasks
-  -- window opens beside it.
+  -- window opens beside it. Read live from the root, so a drag or resize in the last second
+  -- counts; the values saved at the last build or move are the fallback.
   function self:geometry()
     if not self.window then return nil end
+    local x, y, width = layout.geometry(self.window)
+    if x then return x, y, width end
     return self.x, self.y, self.width
   end
   function self:destroy()

@@ -2,9 +2,13 @@
 -- need the player: stepping from an unlocked chunk into a locked one, and a roll waiting for a
 -- choice. One toast at a time; a newer one replaces it at once.
 --
--- The locked toast fires only on an unlocked -> locked change. Walking on through more locked
--- chunks, logging in or hopping worlds inside a locked chunk stays quiet: after reset() the
--- first state read is only remembered.
+-- The locked toast fires only on an unlocked -> locked change that comes with a move into
+-- another chunk. Walking on through more locked chunks, logging in or hopping worlds inside a
+-- locked chunk, or the picker locking the chunk the player stands in (an undone unlock) stays
+-- quiet: after reset() the first state read is only remembered.
+--
+-- A toast that can't be drawn yet (no UI layer) is kept as `pending`, naming the chunk that was
+-- crossed into, and drawn on a later update once the layer is back; a newer toast replaces it.
 local access = require("access")
 local layout = require("layout")
 local M = {}
@@ -14,18 +18,24 @@ M.SECONDS, M.WIDTH, M.HEIGHT, M.TOP = 5, 360, 60, 28
 M.MAX_ROLLS = 2
 function M.new(store)
   local get = function(...) return store:get(...) end
-  local self = {previous = nil, shownAt = nil, count = 0}
-  function self:destroy()
+  local self = {previous = nil, lastChunk = nil, shownAt = nil, count = 0}
+  -- Takes the toast on screen down; a pending one stays.
+  local function close()
     if self.window then pcall(function() self.window:Destroy() end) end
     self.window = nil
     self.shownAt = nil
     -- A close click belongs to the toast it closed, never to the next one.
     self.dismissed = nil
   end
-  -- Replaces any toast on screen. Returns true once it is showing; false when the UI layer
-  -- isn't there, so the caller can try again rather than count it as seen.
+  function self:destroy()
+    close()
+    self.pending = nil
+  end
+  -- Replaces any toast on screen. Returns true once it is showing (a pending toast it replaces
+  -- is dropped); false when the UI layer isn't there, so the caller can try again rather than
+  -- count it as seen.
   function self:toast(title, message, rgba, now)
-    self:destroy()
+    close()
     local shown = false
     local ok = pcall(function()
       local parent = layout.parent()
@@ -38,30 +48,37 @@ function M.new(store)
       text.rgba = rgba
       self.shownAt = now
       self.count = self.count + 1
+      self.pending = nil
       shown = true
     end)
     if not ok then
       self.error = "toast failed"
-      self:destroy()
+      close()
     end
     return shown
   end
   -- resolved: access.resolve for the player's chunk (nil without a position). Also closes a
   -- toast after M.SECONDS or when dismissed.
   function self:update(resolved, now)
-    if self.shownAt and (now - self.shownAt >= M.SECONDS or self.dismissed) then self:destroy() end
+    if self.shownAt and (now - self.shownAt >= M.SECONDS or self.dismissed) then close() end
     local state = resolved and resolved.state
-    -- Unknown and not-yet-known chunks keep the last real state, so a gap in the picker's
-    -- answer doesn't turn the next locked chunk into a fresh "first reading".
-    if not state or state == "unknown" then return end
-    local locked = state == "locked" or state == "available"
-    if locked and self.previous == "unlocked" and store:get("warnLocked", "Bool", true) then
-      local name = resolved.name or ("Chunk " .. resolved.chunk)
-      local message = name .. " is " .. access.LABELS[state]:lower()
-      -- Not shown (no UI yet): keep "unlocked" so the next tick tries again.
-      if not self:toast("Locked chunk", message, access.rgba(state, get), now) then return end
+    -- Unknown and not-yet-known chunks keep the last real state and chunk, so a gap in the
+    -- picker's answer doesn't turn the next locked chunk into a fresh "first reading".
+    if state and state ~= "unknown" then
+      local chunk = resolved.chunk
+      local locked = state == "locked" or state == "available"
+      if locked and self.previous == "unlocked" and chunk ~= nil and self.lastChunk ~= nil
+        and chunk ~= self.lastChunk and store:get("warnLocked", "Bool", true) then
+        local name = resolved.name or ("Chunk " .. chunk)
+        self.pending = {title = "Locked chunk", text = name .. " is " .. access.LABELS[state]:lower(),
+          rgba = access.rgba(state, get), chunk = chunk}
+      end
+      self.previous = state
+      self.lastChunk = chunk
     end
-    self.previous = state
+    -- Drawn now, or on a later update once the UI layer is back.
+    local pending = self.pending
+    if pending then self:toast(pending.title, pending.text, pending.rgba, now) end
   end
   -- Once per distinct waiting roll; pendingRoll rows come from the picker's status. The roll
   -- survives reset(), so a world hop doesn't repeat it.
@@ -90,13 +107,18 @@ function M.new(store)
     self.rollKey = key
   end
   -- Logged out or switching worlds: forget the last state so the next login stays quiet.
-  function self:reset()
+  -- `forgetRolls` too when the picker or character changed (a new server, key or character):
+  -- a roll already seen there says nothing about this one.
+  function self:reset(forgetRolls)
     self.previous = nil
+    self.lastChunk = nil
+    if forgetRolls then self.rollKey = nil end
     self:destroy()
   end
   function self:describe()
     return (self.error or "ready") .. "; shown=" .. self.count .. "; last state="
       .. tostring(self.previous) .. (self.window and "; on screen" or "")
+      .. (self.pending and ("; waiting to show " .. tostring(self.pending.chunk)) or "")
   end
   return self
 end
