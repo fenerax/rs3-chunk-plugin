@@ -65,6 +65,12 @@
       "reason": "Scanner pattern source: the rules and their generic exemptions, not a value."
     },
     {
+      "path": "plugins/chunk-picker/plugin.json",
+      "category": "network-identifier",
+      "sha256": "6fe705da67bd6a2e12340aeb71be9d6213f9d69c8c64aba61df71e7609778c73",
+      "reason": "The plugin's public contact address, required in plugin.json by the RuneScape Plugin API manifest specification."
+    },
+    {
       "path": "docs/listing.md",
       "category": "network-identifier",
       "sha256": "2efc8a2519122ebdce7fd3e07ae9310537807d976939fc6400565bdf63d3359c",

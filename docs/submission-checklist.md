@@ -3,26 +3,29 @@
 What still has to happen before this plugin can be submitted to the RuneScape
 Plugin Hub on mod.io. Tick items off as they land.
 
-Sources, read 2026-10-26: Jagex's
+Sources, read 2026-10-26 and re-checked 2026-12-09: Jagex's
 [Plugins FAQ](https://secure.runescape.com/m=news/runescape-plugins---faq) (2026-10-26),
+[RS Plugins - Behind the Scenes (December)](https://rs.runescape.com/news/19769-rs-plugins---behind-the-scenes-december) (2026-12-09),
 the [submission process](https://developer.runescape.com/rs/submission/process.html),
+[good practice](https://developer.runescape.com/rs/submission/goodpractice.html),
 [guidelines](https://developer.runescape.com/rs/submission/guidelines.html) and
 [example description](https://developer.runescape.com/rs/submission/example.html) pages
-(updated 2026-10-23), and staff posts in the RuneScape Plugin Discord up to 2026-10-26.
-`api-notes.md` section 9 holds the older rules; where the two differ, this file is newer.
+(site built 2026-11-25), and staff posts in the RuneScape Plugin Discord up to 2026-10-26.
+`api-notes.md` section 9 is now synced with the 2026-11-25 docs too.
 
 ## How review works now
 
-- New plugins ship in batches every two weeks. Jagex picks a batch at the start
-  of week 1 and checks the code and listing. Developers fix required feedback in week 2, and the batch
-  releases on a Thursday. The next batch is 2026-11-05, so the earliest we could
-  join is the one after that.
+- New plugins normally ship in batches every two weeks, though Jagex moved Batch 4
+  from 2026-12-09 to early January 2027 to focus on client stability and performance
+  QA (crashes during updates, unexpected uninstalls, multi-client settings). Backlog
+  moderation continues over December, and future batch sizes may temporarily shrink.
 - Batch picks favour older submissions, popular plugins, and code that is small,
   well commented and easy to read. Jagex says fully AI-written plugins take
-  longer because they tend to be bloated. Over 200 plugins are waiting.
-- Plugins that duplicate existing ones are allowed but come after new
-  functionality (Discord, 2026-10-26). Chunk Borders and Chunk Tasks by
-  maplescaper overlap with part of ours.
+  longer because they tend to be bloated.
+- Plugins that duplicate existing ones are lower priority and can be held back
+  (e.g. Archaeology Helper in the 2026-12-09 blog). Chunk Borders and Chunk Tasks by
+  maplescaper overlap with part of ours, so keeping our differentiation clear in the
+  listing matters.
 - Once moderation starts, the mod.io listing and files are frozen until the report
   comes back (Pass, Minor, Major or Fail). Updates to an approved plugin are
   reviewed while the old version stays live.
@@ -96,6 +99,16 @@ the [submission process](https://developer.runescape.com/rs/submission/process.h
 - [x] Set `version` to `1.0.0` (2026-10-28; build-release also checks the version
       `main.lua` shows). Every later upload needs a new version that matches the
       manifest, plus a changelog against the last approved version.
+- [x] `contactEmailAddress` added to `plugins/chunk-picker/plugin.json` and enforced
+      by `tools/build-release.mjs` for Hub builds (2026-12-09; still marked legally
+      required on `structure.html`).
+- [ ] Optional: add a 18×18–50×50 `resources/ribbon.png` icon (in development as of
+      2026-11-25; replaces the two-letter ribbon initials once live).
+- [ ] Re-test windows on beta against the latest PrettyUI in both Classic and Modern
+      interface modes (2026-12-09 blog noted PrettyUI needed updates for Classic mode).
+- [ ] Check whether the encrypted US cloud backup mentioned in `listing.md` and
+      `PRIVACY.md` requires Case 3 (adequacy exception form, password `RS3API`) or if
+      backups should stay in Canada/EU to remain strictly Case 2.
 - [ ] Update the README "Status" section once approved. Hub install steps added
       2026-10-28, marked "not available yet".
 
@@ -161,5 +174,11 @@ the [submission process](https://developer.runescape.com/rs/submission/process.h
       uploaded and published 2026-10-28 (shown as chunk-picker-100-6tpn.zip, 58.75 KB,
       scan passed); Windows, Mac and Linux pending approval.
 - [ ] Work through the report; resubmit with a new version number.
-- [ ] With that update, copy the AI-permission sentence from [listing.md](listing.md)
-      to the mod.io description (added 2026-10-28, while the listing was frozen).
+- [ ] Before/with the next mod.io update (`1.0.1` once ready, if not yet under freeze):
+  - Copy the updated **Summary** from [listing.md](listing.md) (≤ 150 ASCII chars, no
+    plugin name repeat — `submission/process.html` shrank the limit from 250 to 150).
+  - Copy the updated **EULA** paragraph from [listing.md](listing.md) (now includes
+    `(and all terms incorporated into it by reference)`).
+  - Confirm the listing cover image on mod.io is a **`.png`** (16:9, ≥ 512×288).
+  - Copy the AI-permission sentence from [listing.md](listing.md) and the updated
+    Data protection text (with journal/backup details) to the mod.io description.
