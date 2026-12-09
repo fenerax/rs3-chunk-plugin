@@ -195,4 +195,30 @@ local _, retryEarly = p:pending(53, false, true); eq(retryEarly, nil)
 local _, retried = p:pending(54, false, true)
 eq(retried.started[1], "Cook's Assistant"); eq(#retried.finished, 0)
 p:reset(); eq(p.questRetryAt, nil); eq(p.questRetryDue, nil)
+
+-- A client with no quest list backs the 4096-call probe off: 5, 15, 45 ... up to 300 seconds.
+local progressModule = require("progress")
+eq(progressModule.questBackoff(1), 5); eq(progressModule.questBackoff(2), 15)
+eq(progressModule.questBackoff(3), 45); eq(progressModule.questBackoff(4), 135)
+eq(progressModule.questBackoff(5), 300); eq(progressModule.questBackoff(50), 300)
+p = fixture("scan", false)
+config.Quest.FromID = function() fromCalls = fromCalls + 1 end
+eq(p:login(0), false); eq(fromCalls, 4096); eq(p.nextQuestRetry, 5)
+p:tick(5); eq(fromCalls, 8192); eq(p.nextQuestRetry, 20)
+p:tick(19); eq(fromCalls, 8192)
+p:tick(20); eq(fromCalls, 12288); eq(p.nextQuestRetry, 65)
+p:tick(64); eq(fromCalls, 12288)
+-- A resend (new connection, world hop, Sync now) keeps the backoff; only reset() clears it.
+p:resend(); p:login(64); eq(fromCalls, 12288)
+p:reset(); p:login(64); eq(fromCalls, 16384); eq(p.nextQuestRetry, 69)
+
+-- A resend keeps the quest configs and var mapping: no second lookup, every value goes again.
+p = fixture("scan", true); assert(p:login(0)); eq(fromCalls, 4096)
+skills, quests = p:pending(0, true, true); p:ack(skills, quests)
+eq(p:pending(1, true, true), nil)
+p:resend(); assert(p:login(2)); eq(fromCalls, 4096)
+skills, quests = p:pending(2, true, true)
+assert(skills and skills.ATTACK); assert(quests and quests.started)
+eq(p.questCount, 1); eq(p.questMethod, "FromID(0..4095)")
+p:reset(); eq(#p.questConfigs, 0); eq(p.questMethod, "unavailable")
 print("progress tests passed")

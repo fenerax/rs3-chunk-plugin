@@ -128,4 +128,12 @@ fixture(huge); w:readNow(10); w:resend(); eq(w:pending(10), nil, "a held set dro
 config = {}; local v = achievements.new(); v:login(0); eq(v:pending(0), nil); assert(v:describe():find("unavailable"))
 t.restartAt = 9999; t:reset(); eq(t:pending(5000), nil, "reset clears the set")
 eq(t.restartAt, nil, "reset clears the restart back-off, which belonged to the old login")
+-- The world is part of the snapshot: a set the picker holds for live never counts as the beta
+-- set, so multipart progress starts again on the other world.
+fixture({row(1, -2), row(2, -2)}); local e = achievements.new(); e:setEnv("live"); e:login(0)
+local liveSet = e:pending(0); holds(e, liveSet, 0); eq(e:pending(0), nil, "live set held")
+e:setEnv("beta"); e:readNow(1)
+local betaSet = e:pending(1); assert(betaSet and betaSet.snapshot ~= liveSet.snapshot, "beta snapshot differs")
+e:sync({achievements = {snapshot = liveSet.snapshot, parts = liveSet.parts, received = liveSet.parts}}, 2)
+eq(e:pending(2).part, 1, "the live acknowledgement doesn't cover beta")
 print("achievements tests passed")

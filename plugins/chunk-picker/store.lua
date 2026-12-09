@@ -4,7 +4,7 @@
 local M = {}
 -- Every key the plugin stores, listed in diagnostics as set or not set (never the value).
 M.keys = {
-  "server", "personalKey", "keyOwner",
+  "server", "personalKey", "keyOwner", "keySaving",
   "sendSkills", "sendQuests", "sendAchievements", "sendItems",
   "showPanel", "showPartner", "warnLocked", "warnRoll",
   "shadeChunks", "shadeColours", "shadeWidth", "shadeWalls", "shadeGrid",
@@ -13,7 +13,7 @@ M.keys = {
   "beta", "collapsed", "panelX", "panelY", "panelW", "panelH", "panelLayout",
   "settingsWindow", "settingsX", "settingsY", "settingsW", "settingsH",
   "tasksWindow", "tasksView", "tasksX", "tasksY", "tasksW", "tasksH",
-  "sequence", "itemJournal",
+  "sequence", "itemJournal", "itemJournals",
 }
 function M.new(db)
   local self = {db = db, writeOK = true}
@@ -39,22 +39,39 @@ function M.new(db)
     end)
     return ok, value
   end
+  -- Deletes one key; true only once it is confirmed gone.
+  function self:delete(key)
+    pcall(function() self.db:Delete(key) end)
+    local ok, exists = pcall(function() return self.db:CheckExists(key) end)
+    return ok and not exists
+  end
   -- The owner goes only once the key is confirmed gone, so a failed delete can't leave an
   -- unbound key behind for the next character to pick up. Names default to the selected
-  -- server's pair; identity.parked names another server's.
+  -- server's pair, with the owner record of an unfinished Save (identity.SAVING);
+  -- identity.parked names another server's.
   function self:forget(keyName, ownerName)
+    local selected = keyName == nil
     keyName, ownerName = keyName or "personalKey", ownerName or "keyOwner"
-    pcall(function() self.db:Delete(keyName) end)
-    local ok, exists = pcall(function() return self.db:CheckExists(keyName) end)
-    if not ok or exists then return false end
+    if not self:delete(keyName) then return false end
     pcall(function() self.db:Delete(ownerName) end)
+    if selected then pcall(function() self.db:Delete("keySaving") end) end
     return true
   end
   -- The chosen server, a name from plugin.json's urls. Before any choice it is scratch,
   -- for beta testing; a Hub build lists only production, so it falls back to that.
-  function self:server()
-    local saved = self:get("server", "String", nil)
-    if saved then return saved end
+  -- nil when the saved choice can't be read: the default applies only when storage confirms
+  -- no choice was ever saved, so a read error never sends the key to another server.
+  function self:readServer()
+    local readable, saved = self:read("server", "String")
+    if not readable then return nil end
+    if type(saved) == "string" and saved ~= "" then return saved end
+    if saved ~= nil and saved ~= "" then return nil end
+    return self:defaultServer()
+  end
+  -- For display only: the selected server, or "unreadable". Anything that sends, parks or
+  -- forgets a key uses readServer() and stops on nil.
+  function self:server() return self:readServer() or "unreadable" end
+  function self:defaultServer()
     local names = {}
     pcall(function()
       for name in pairs(Plugin.urls) do names[#names + 1] = tostring(name) end

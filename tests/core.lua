@@ -35,6 +35,9 @@ sync:observe(pos,0); eq(sync:due(0.99,false),false); assert(sync:due(1,false))
 sync:ack(pos,1); eq(sync:due(60,false),false); assert(sync:due(61,false))
 sync:observe({x=50,z=50,floor=1},62); eq(sync:due(62.9,true),false); assert(sync:due(63,false))
 sync:observe(nil,64); eq(sync:due(99,true),false)
+-- Sync now skips the settle wait for a fresh position, but never reports without one.
+sync:observe({x=51,z=50,floor=0},100); eq(sync:due(100,false),false); sync:force(); assert(sync:due(100,false))
+sync:force(false); eq(sync:due(100.5,false),false); sync:force(); sync:observe(nil,101); eq(sync:due(101,false),false)
 eq(net.iso(0),'1970-01-01T00:00:00Z'); eq(net.iso(951782400),'2000-02-29T00:00:00Z')
 eq(net.dateEpoch('Mon, 19 Oct 2026 12:00:00 GMT'),1792411200)
 local body,payload=net.build(1,1792411200,{world={id=1,beta=true},position=pos,skills={ATTACK={level=1,xp=0}},quests={finished=json.array(),started=json.array()}})
@@ -82,6 +85,20 @@ clock=12; client:test(12,{},'synthetic'); callback({responseCode=401,data='{}'})
 eq(client:test(100,{},'synthetic'),false); client:reset(); assert(client:test(100,{},'synthetic'))
 local stale=callback; client:cancel(); stale({responseCode=200,data='{"state":"unlocked"}'}); eq(client.status,nil)
 clock=101; client:test(101,{},'synthetic'); client:tick(132); assert(request.cancelled); assert(client.nextAt>132)
+-- A task list that never answers times out on its own clock: the status, accepts and the
+-- connection's failures stay as they were, and reports carry on a second later.
+local tasky=net.new({now=function() return clock end}); clock=300
+tasky:test(300,{},'synthetic'); callback({responseCode=200,data='{"state":"unlocked","chunkId":"12850","accepts":["items"]}'})
+assert(tasky.status and tasky:accepts('items')); clock=301
+assert(tasky:fetchTasks(301,{},'synthetic',nil)); local stuck=request; assert(net.isTasks(stuck.path))
+tasky:tick(320); assert(not stuck.cancelled and tasky.busy)
+tasky:tick(332); assert(stuck.cancelled and not tasky.busy)
+assert(tasky.status and tasky:accepts('items'),'a stuck task list keeps the status')
+eq(tasky.failures,0); eq(tasky.message,'Connected'); eq(tasky.tasksMessage,'task list unavailable, retrying')
+assert(tasky.nextAt<=333 and not tasky:tasksDue(333)); assert(tasky:ready(333))
+eq(tasky.history[1].errorInfo,'Local '..net.TIMEOUT..' s timeout')
+-- A report that never answers still counts as a failure.
+assert(tasky:report(333,report)=='sent'); tasky:tick(370); eq(tasky.failures,1); eq(tasky.status,nil)
 local capped=net.new({now=function() return clock end})
 for i=1,12 do
   clock=capped.nextAt; capped:test(clock,{},'synthetic'); callback({responseCode=503,data='{}'})

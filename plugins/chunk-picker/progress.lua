@@ -2,13 +2,15 @@
 -- quest reports. Values are copied into plain tables: no client proxy object ever enters a payload.
 -- Skills are read in full at login, then one at a time from SkillTransmit events. Quests are
 -- re-read when one of their progress vars changes (VarTransmit), or every QUEST_POLL seconds
--- when some quest has no var to watch. A new connection resends by calling reset() then login().
+-- when some quest has no var to watch. A new connection resends by calling resend() then login();
+-- reset() also forgets the quest configs, for a new character.
 local json = require("json")
 -- Times are in seconds.
 local M = {
   SKILL_DELAY = 10,    -- a changed skill waits this long, so a burst of XP drops goes as one report
   QUEST_DELAY = 30,    -- the same for a quest var change
   QUEST_RETRY = 5,     -- retry after a quest read that was incomplete or found no quests
+  MAX_QUEST_RETRY = 300, -- the longest wait between lookups that found no quests at all
   QUEST_POLL = 180,    -- re-read quests this often when some quest has no var to watch
   MAX_QUEST_ID = 4095, -- the last id the FromID probe tries
   MAX_LEVEL = 120,
@@ -124,13 +126,20 @@ end
 -- skillDue/questDue hold back a send until that time, so a burst of changes goes as one report.
 -- questRetryAt/questRetryDue are set while a quest read was incomplete; nextQuestRetry while
 -- no quests could be found at all.
-function Progress:reset()
+-- The wait after `failures` lookups in a row that found no quests: 5, 15, 45 ... seconds,
+-- capped at MAX_QUEST_RETRY. The FromID probe makes up to 4096 calls, so it must not run
+-- every few seconds on a client that has no quest list at all.
+function M.questBackoff(failures)
+  local n = math.max(1, math.min(failures or 1, 8))
+  return math.min(M.MAX_QUEST_RETRY, M.QUEST_RETRY * 3 ^ (n - 1))
+end
+-- Clears what was read and sent, but keeps the quest configs found so far, the var mapping and
+-- the lookup backoff. A new connection, a world hop or Sync now resends this way: login() then
+-- re-reads every value and marks it to send, without probing for quests again.
+function Progress:resend()
   -- Last values read: skill name -> {level, xp}, and the {finished, started} quest snapshot.
   self.skills = {}
   self.quests = nil
-  -- Quest configs found at login, var key -> set of quests it affects, and each quest's last status.
-  self.questConfigs = {}
-  self.varQuests = {}
   self.questStatus = {}
   -- What still has to be sent, and from when.
   self.skillDirty = {}
@@ -139,15 +148,23 @@ function Progress:reset()
   self.questDue = nil
   -- Shown in diagnostics.
   self.skillCount = 0
-  self.questCount = 0
-  self.questMethod = "unavailable"
-  self.varMapped = false
   -- Login and retry state.
   self.loginPending = false
   self.lastQuestCheck = nil
-  self.nextQuestRetry = nil
   self.questRetryAt = nil
   self.questRetryDue = nil
+end
+-- Forgets everything, including the quest configs: a new character or a return from the lobby.
+function Progress:reset()
+  self:resend()
+  -- Quest configs found at login, var key -> set of quests it affects.
+  self.questConfigs = {}
+  self.varQuests = {}
+  self.questCount = 0
+  self.questMethod = "unavailable"
+  self.varMapped = false
+  self.nextQuestRetry = nil
+  self.questLookups = 0
 end
 function M.new()
   local self = setmetatable({}, Progress)
@@ -216,8 +233,15 @@ function Progress:login(now)
   end
   if self.questRetryAt and now < self.questRetryAt then return false end
   if self.nextQuestRetry and now < self.nextQuestRetry then return false end
-  if #self.questConfigs == 0 then self.questConfigs, self.questMethod = enumerate() end
-  self.nextQuestRetry = #self.questConfigs == 0 and now + M.QUEST_RETRY or nil
+  if #self.questConfigs == 0 then
+    self.questConfigs, self.questMethod = enumerate()
+    if #self.questConfigs == 0 then
+      self.questLookups = (self.questLookups or 0) + 1
+      self.nextQuestRetry = now + M.questBackoff(self.questLookups)
+      return false
+    end
+  end
+  self.questLookups, self.nextQuestRetry = 0, nil
   self.questCount, self.varQuests = #self.questConfigs, {}
   -- Map each quest's progress vars back to the quest, so a VarTransmit re-reads just those.
   local mapped = 0

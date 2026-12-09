@@ -93,6 +93,10 @@ function M.split(rows)
 end
 function M.new()
   local self = {}
+  -- The world (live or beta) the set is read on. It is part of the snapshot name, so a set read
+  -- on one world is never taken for the other's, and multipart progress never crosses them.
+  self.env = "unknown"
+  function self:setEnv(env) self.env = env or "unknown" end
   function self:reset()
     -- The last complete set: rows, its snapshot name, the parts it splits into, and how many
     -- of them the picker holds.
@@ -128,7 +132,7 @@ function M.new()
     -- The name covers everything sent, so a corrected name or category is a new set too.
     local encoded = {}
     for i, row in ipairs(rows) do encoded[i] = json.encode(row) end
-    local snapshot = checksum(table.concat(encoded, "\n"))
+    local snapshot = checksum(self.env .. "\n" .. table.concat(encoded, "\n"))
     if snapshot == self.snapshot then return end
     local parts = M.split(rows)
     if #parts > M.MAX_PARTS then

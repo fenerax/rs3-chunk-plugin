@@ -98,7 +98,7 @@ you can undo: unique achievement matches, and gear goals for items you own.
 | Achievements | Your picker save, plus a list of ids already handled | For as long as your picker exists, or until you ask for deletion. |
 | Items, coins and bank (live worlds) | A file next to your picker save: items seen, when, the bank's coin total and when it was last seen | For as long as your picker exists, or until you ask for deletion. |
 | Current items and bank from beta or unknown worlds | Server memory only | Until the server restarts. |
-| Equipment-journal evidence, including beta and unknown worlds | Persistent picker storage, including delivery records and saved review decisions | For as long as your picker exists, or until you ask for deletion. The plugin's current journal format does not record the observation world, so the picker retains it as unknown-world evidence. |
+| Equipment-journal evidence, including beta and unknown worlds | Persistent picker storage, including delivery records and saved review decisions | For as long as your picker exists, or until you ask for deletion. Each journal event records the world it was seen on (live or beta), and the plugin sends that field only to a picker that says it accepts it. Events from an older plugin, sent to a picker that doesn't accept the field, or seen while the world setting couldn't be read are retained as unknown-world evidence. |
 | Plugin key | Only a SHA-256 hash of it | Until you revoke the key. |
 | Connection logs | The web server's log: IP address, time, request method, status code and response time. No page addresses, keys or other request details. | 7 days. |
 

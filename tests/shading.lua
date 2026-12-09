@@ -139,6 +139,24 @@ eq(same.fill.locked,0); eq(same.fill.available,0); eq(same.fillAlpha,0xA8)
 g=shading.geometry({[NARDAH]='locked'},function(tx) if tx<53*64+10 then return nil end return 500 end); validate(g)
 eq(g.fills,1); assert(g.missing>0)
 eq(shading.signature(block,0),shading.signature(block,0)); assert(shading.signature(block,0)~=shading.signature(block,1))
+-- The chunk the player stands in gets a ground fill, never a haze box around the camera, and
+-- its hazed neighbours close their curtain toward it even when both share a fill.
+local function heights(g)
+  local lid,base=0,0
+  for _,p in ipairs(g.positions) do
+    if p[2]==1000+shading.HAZE then lid=lid+1 elseif p[2]==1000+shading.FILL_LIFT then base=base+1 end
+  end
+  return lid,base
+end
+g=shading.geometry({[NARDAH]='locked'},flat,nil,NARDAH); validate(g); eq(g.fills,1)
+lid,curtainBase=heights(g); eq(lid,0); eq(curtainBase,17*17) -- ground only, no curtains
+g=shading.geometry({[NARDAH]='locked',[NARDAH+1]='locked'},flat,nil,NARDAH); validate(g); eq(g.fills,2)
+lid,curtainBase=heights(g)
+eq(lid,17*17+17); eq(curtainBase,17*17+17) -- the neighbour's lid and one curtain toward the player
+g=shading.geometry({[NARDAH]='locked',[NARDAH+1]='locked'},flat,nil,NARDAH+1000); validate(g)
+lid,curtainBase=heights(g); eq(lid,2*17*17); eq(curtainBase,0) -- elsewhere: one shared haze
+g=shading.geometry({[NARDAH]='locked'},flat,ground,NARDAH); validate(g)
+lid,curtainBase=heights(g); eq(lid,0); eq(curtainBase,17*17) -- ground style is unchanged
 
 -- Instance lifecycle against the documented ShapeList surface.
 local instances,heightCalls,region={},0,false
@@ -195,8 +213,44 @@ s:update({x=53,z=45,floor=1},status,34); assert(s:describe():find('terrain not l
 World.GetGroundHeight=function(level) return level==1 and 900 or 1200,true end
 s:update({x=53,z=45,floor=1},status,35); eq(inst.sets,2) -- needs a world update or the slow retry
 s:worldChanged(); s:update({x=53,z=45,floor=1},status,36); eq(inst.sets,3); assert(inst.visible)
+-- Terrain that never loads stops being retried after MAX_RETRIES tries that load nothing more.
+local holes=true
+World.GetGroundHeight=function(level,x) if holes and x<53*64*512+10*512 then return -1,false end return 1200,true end
+local gapPos={x=53,z=45,floor=0}
+s:update(gapPos,status,100); local sets=inst.sets; assert(s.incomplete)
+for i=1,shading.MAX_RETRIES do s:worldChanged(); s:update(gapPos,status,100+3*i) end
+eq(inst.sets,sets+shading.MAX_RETRIES); assert(s:describe():find('terrain retries paused'))
+s:worldChanged(); s:update(gapPos,status,200); s:update(gapPos,status,400); eq(inst.sets,sets+shading.MAX_RETRIES)
+-- Past the cap, a world update that loaded one of the tiles missing before starts the retries
+-- again; without a world update nothing is probed. Each update probes the next MISSING_SAMPLES
+-- tiles, going round all of them, so the last one in the list is reached too.
+local tiles=s.missingTiles; assert(#tiles>2*shading.MISSING_SAMPLES,'every missing tile is kept')
+local probe=tiles[#tiles]; local px,pz=probe//16384,probe%16384
+local gappy=World.GetGroundHeight
+World.GetGroundHeight=function(level,x,z) if x==px*512 and z==pz*512 then return 1200,true end return gappy(level,x,z) end
+s:update(gapPos,status,401); eq(inst.sets,sets+shading.MAX_RETRIES,'no world update: no probe')
+-- (The probe at 200 already covered the first tiles.)
+local rounds,t=math.ceil((#tiles-s.probeCursor)/shading.MISSING_SAMPLES),401
+assert(rounds>1)
+for _=1,rounds-1 do
+  t=t+shading.PROBE_GAP; s:worldChanged(); s:update(gapPos,status,t); eq(inst.sets,sets+shading.MAX_RETRIES,'not probed yet')
+end
+t=t+shading.PROBE_GAP; s:worldChanged(); s:update(gapPos,status,t); eq(inst.sets,sets+shading.MAX_RETRIES+1,'a loaded tile renews the retries')
+assert(not s:describe():find('terrain retries paused'),s:describe())
+World.GetGroundHeight=gappy; sets=sets+1
+s:worldChanged(true); s:update(gapPos,status,t+3); eq(inst.sets,sets+shading.MAX_RETRIES+1) -- a new region retries
+-- Progress (fewer missing heights) resets the count.
+holes=false; s:worldChanged(); s:update(gapPos,status,t+6); assert(not s.incomplete)
+eq(inst.sets,sets+shading.MAX_RETRIES+2); eq(s.retries,0)
+-- Walking within ground fills never rebuilds; with haze the chunk underfoot is part of the build.
+local walkSets=inst.sets
+chosen.shadeFillStyle='ground'; s:update(gapPos,status,t+7); eq(inst.sets,walkSets+1)
+s:update({x=53,z=46,floor=0},status,t+8); eq(inst.sets,walkSets+1)
+chosen.shadeFillStyle=nil; s:update(gapPos,status,t+9); eq(inst.sets,walkSets+2)
+s:update({x=53,z=46,floor=0,chunk=NARDAH+1},status,t+10); eq(inst.sets,walkSets+3)
+World.GetGroundHeight=function(level) return level==1 and 900 or 1200,true end
 enabled=false; s:update(pos,status,37); eq(inst.visible,false); assert(s:describe():find('^off'))
-enabled=true; s:update(pos,status,38); assert(inst.visible); eq(inst.sets,4)
+enabled=true; s:update(pos,status,38); assert(inst.visible)
 region=true; s:update(pos,status,39); eq(inst.visible,false); assert(s:describe():find('instances'))
 region=false; s:update(pos,nil,40); eq(inst.visible,false)
 s:update(nil,status,41); eq(inst.visible,false)

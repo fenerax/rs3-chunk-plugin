@@ -12,12 +12,19 @@ local items = require("items").new(store)
 local bank = require("bank").new()
 local sync = require("sync").new()
 local shadingModule = require("shading")
+-- The shading style, read from storage once and kept until a shade setting changes: the
+-- shading asks for it every game tick.
+local styleCache = nil
 local shading = shadingModule.new({
   enabled = function() return store:get("shadeChunks", "Bool", true) end,
-  style = function() return shadingModule.style(function(...) return store:get(...) end) end,
+  style = function()
+    if not styleCache then styleCache = shadingModule.style(function(...) return store:get(...) end) end
+    return styleCache
+  end,
 })
 local warning = require("warning").new(store)
-local identity = require("identity").new(store)
+local identityModule = require("identity")
+local identity = identityModule.new(store)
 local netModule = require("net")
 local tasksModule = require("tasks")
 -- Windows and pages, created below once the callbacks they need exist.
@@ -30,9 +37,17 @@ local chunkNames = access.names()
 -- Timing, in seconds.
 local SYNC_NOW_GAP = 10       -- Sync now presses count this far apart (inside the picker's rate limit)
 local DIAGNOSTICS_EVERY = 60  -- diagnostics ride along with an ordinary report at most this often
--- GameStateChanged's in-game state. The GameState enum may not be exposed as a global, so its
--- GAME value (30, see docs/api-notes.md) is the fallback.
-local GAME_STATE_FALLBACK = 30
+-- GameStateChanged states (see docs/api-notes.md). The GameState enum may not be exposed as a
+-- global, so these numeric values are the fallback.
+local GAME_STATES = {LOGINSCREEN = 10, LOBBY = 20, GAME = 30, SWITCH_WORLD = 37, LOADING = 40}
+-- A pause (world hop, loading screen) that no GAME state ends is lifted by ServerLogic after
+-- this long, in case that event was missed.
+local PAUSE_FALLBACK = 15
+-- Without Draw (a minimised client), Logic keeps the clock going: it counts this many of its
+-- own ticks with no Draw before adding LOGIC_STEP seconds per tick.
+local DRAWLESS_TICKS, LOGIC_STEP = 25, 0.02
+-- A Test connection waiting on a request already under way gives up after this long.
+local TEST_WAIT = 60
 -- Settings that change what goes to the picker: changing one reconnects and resends everything.
 -- Every other toggle (warnLocked, warnRoll, showPartner) is read again at the next render.
 local RECONNECT_SETTINGS = {beta = true, sendSkills = true, sendQuests = true,
@@ -50,8 +65,12 @@ local alive = true
 -- The player's map square (or nil) and the reason the panel shows while there is none.
 local position = nil
 local reason = "Waiting for login"
--- Logged in to the game.
+-- Logged in to the game, and while a world hop or loading screen pauses reporting, the line
+-- the panel shows ("Reconnecting…", "Loading…") and when the pause began.
 local playing = false
+local paused, pausedAt = nil, nil
+-- The character this login reads for; another one seen later starts everything afresh.
+local sessionCharacter = nil
 -- Event subscriptions to undo at shutdown, and handlers already logged as failing.
 local subscriptions = {}
 local warned = {}
@@ -90,10 +109,15 @@ local function permission(name)
 end
 local permissionEvents = {}
 
+-- Report switches (beta and the send* boxes) whose last change didn't read back, by name, with
+-- the value the player chose. Reports pause until each saves; Logic retries them once a second.
+local unsaved = {}
 -- The API can't tell a beta world from a live one, so the player says so in Settings. Off by
 -- default: Hub players are on live worlds, and testers tick it before playing on beta. A
--- setting that can't be read gives nil, and reports pause rather than guess live.
+-- setting that can't be read, or that didn't save, gives nil, and reports pause rather than
+-- guess.
 local function onBeta()
+  if unsaved.beta ~= nil then return nil end
   local ok, value = store:read("beta", "Bool")
   if not ok then return nil end
   return value == true
@@ -116,17 +140,27 @@ end
 -- The server handle and key to report with, or nil, nil and the reason the panel shows instead.
 local function connection()
   if not permission() then return nil, nil, "Allow web access in the plugin's permissions to connect" end
-  local key = store:get("personalKey", "String", "")
+  local okKey, key = identityModule.read(store)
+  if not okKey then return nil, nil, identityModule.STORAGE end
   if key == "" then return nil, nil, "Open plugin Settings, paste your personal key and Save" end
-  local paused = identity:check(key)
-  if paused then return nil, nil, paused end
+  local refused = identity:check(key)
+  if refused then return nil, nil, refused end
+  if next(unsaved) ~= nil then
+    return nil, nil, "Couldn't save a setting; retrying (or change it again in Settings)"
+  end
   if onBeta() == nil then return nil, nil, "Couldn't read the beta world setting; open Settings and Save" end
-  local ok, handle = pcall(function() return Plugin.urls[store:server()] end)
+  -- A server choice that can't be read pauses: falling back to the default would send this
+  -- key to a server it may not belong to.
+  local server = store:readServer()
+  if not server then return nil, nil, "Couldn't read the server setting; paused (choose a server in Settings)" end
+  local ok, handle = pcall(function() return Plugin.urls[server] end)
   if not ok or not handle then return nil, nil, "Choose a manifest server in Settings" end
   return handle, key
 end
--- A Sync now is in progress until the next ordinary report lands (or the connection fails).
-local syncing, syncNotify = false, nil
+-- A Sync now is in progress until the next ordinary report sent after the press lands (or the
+-- connection fails). syncToken numbers the presses: a report carries the one it was sent under,
+-- so a reply to a report that left before the press never ends it.
+local syncing, syncNotify, syncToken = false, nil, 0
 -- The server and character the cached names and seen rolls belong to.
 local pickerServer, pickerCharacter = nil, nil
 -- Another server, key or character: what the last picker said (chunk names, rolls already
@@ -153,11 +187,12 @@ local function changed()
   syncNotify = nil
   if notify then
     local _, _, msg = connection()
-    if msg then pcall(notify, msg) end
+    pcall(notify, msg or "Sync interrupted; reconnecting…")
   end
-  -- Resend progress after reconnect/server/world changes; leave its review to the picker.
+  -- Resend progress after reconnect/server/world changes; leave its review to the picker. The
+  -- quest configs found at login stay: the game's quest list hasn't changed.
   if playing then
-    progress:reset()
+    progress:resend()
     progress:login(now)
   end
   achievements:resend()
@@ -178,7 +213,7 @@ local syncNowAt = -1000      -- the last Sync now press that counted
 -- Returns a short line for whoever pressed it (Settings shows it; Home shows "Syncing…").
 -- A connection that can't send says what it needs instead of "Syncing…".
 local function syncNow(notify)
-  if not playing then return "Log in to sync" end
+  if not playing then return paused or "Log in to sync" end
   local _, _, message = connection()
   if message then return message end
   if net.blocked then return "Key not accepted; paste a new key in Settings" end
@@ -187,8 +222,9 @@ local function syncNow(notify)
   if now - syncNowAt < SYNC_NOW_GAP then return "Already syncing; try again in a few seconds" end
   syncNowAt = now
   syncing = true
+  syncToken = syncToken + 1
   syncNotify = type(notify) == "function" and notify or nil
-  progress:reset()
+  progress:resend()
   progress:login(now)
   achievements:readNow(now)
   items:readNow(now, worldEnv())
@@ -198,6 +234,114 @@ local function syncNow(notify)
   lastDiagnostics = nil
   return "Syncing now…"
 end
+-- The world (beta or live) the cached readings belong to. Achievements, items and the bank read
+-- on one world say nothing about the other, so a change drops them and reads again; journal
+-- events keep the world they were seen in. Their snapshot names carry the world too.
+-- Readings taken while the setting couldn't be read belong to "unknown": even after a known
+-- state, dropping into "unknown" marks lastEnv as "unknown" so that once it reads beta or live
+-- again, every collector is reset and re-read before anything is sent.
+-- A change made while not in the game (a world hop, a loading screen) waits: the readings can
+-- only be taken again in the game, so the switch happens on the first game tick back, before
+-- anything is sent. Returns true when it switched (and changed() ran).
+local lastEnv = nil
+local function setEnv(env)
+  achievements:setEnv(env)
+  bank:setEnv(env)
+end
+local function checkEnv()
+  local env = worldEnv()
+  if lastEnv == nil then
+    lastEnv = env
+    setEnv(env)
+    return false
+  end
+  if env == "unknown" then
+    if lastEnv ~= "unknown" then
+      lastEnv = "unknown"
+      setEnv("unknown")
+    end
+    return false
+  end
+  if env == lastEnv then return false end
+  if not playing then return false end
+  lastEnv = env
+  setEnv(env)
+  achievements:reset()
+  bank:reset()
+  achievements:login(now)
+  bank:login(now)
+  items:envChanged(now, env)
+  items:readNow(now, env)
+  -- changed() reconnects and reads skills and quests again (progress:login).
+  changed()
+  return true
+end
+-- Report switches that didn't read back: write them again, and once they all hold, reconnect.
+local function retryUnsaved()
+  if next(unsaved) == nil then return end
+  local saved = false
+  for name, value in pairs(unsaved) do
+    store:set(name, "Bool", value)
+    local ok, stored = store:read(name, "Bool")
+    if ok and stored == value then
+      unsaved[name] = nil
+      saved = true
+    end
+  end
+  if saved then
+    pcall(function() settings:saved() end)
+    pcall(function() settingsWindow:saved() end)
+  end
+  if saved and next(unsaved) == nil and not checkEnv() then changed() end
+end
+-- "Connected as <name>", from the picker's status, never more than a short plain line.
+local function connectedLine()
+  local player = type(net.status) == "table" and net.status.player or nil
+  local name = type(player) == "table" and type(player.name) == "string" and player.name or ""
+  name = name:gsub("[%c]", " "):gsub("^%s+", ""):gsub("%s+$", "")
+  if name == "" then return "Connected to picker" end
+  return "Connected as " .. name:sub(1, 40)
+end
+local KEY_REFUSED = "Key not accepted; paste a new key and Save"
+-- Test connection presses waiting for an answer from the picker given after the press:
+-- {done, at, failures, replies}. One status request answers them all (testInFlight); a report
+-- reply that lands after a press answers it too: net.replies counts replies, so one received
+-- before the press never answers it, even in the same clock second. render() answers them, and
+-- starts the request once the connection is free.
+local pendingTests = {}
+local testInFlight = false
+local function answerTests(reply, which)
+  local kept = {}
+  for _, waiting in ipairs(pendingTests) do
+    if which == nil or which(waiting) then pcall(waiting.done, reply) else kept[#kept + 1] = waiting end
+  end
+  pendingTests = kept
+end
+local function startTest(handle, key)
+  testInFlight = true
+  net:test(now, handle, key, function(ok, _, code)
+    testInFlight = false
+    if ok then answerTests(connectedLine())
+    elseif net.blocked then answerTests(KEY_REFUSED)
+    else answerTests(net.message .. " (HTTP " .. tostring(code) .. ")") end
+  end)
+end
+local function answerTest(message)
+  if #pendingTests == 0 then return end
+  if message then return answerTests(message) end
+  if net.blocked then return answerTests(KEY_REFUSED) end
+  -- A check dropped by a reconnect (its reply is ignored) is started again below.
+  if testInFlight and not net.busy then testInFlight = false end
+  if net.status then
+    answerTests(connectedLine(), function(waiting) return net.replies > waiting.replies end)
+  end
+  answerTests("Can't reach the picker; retrying", function(waiting) return net.failures > waiting.failures end)
+  answerTests("No answer from the picker yet; try again", function(waiting) return now - waiting.at >= TEST_WAIT end)
+  if #pendingTests > 0 and not testInFlight and net:ready(now) then
+    local handle, key = connection()
+    if handle then startTest(handle, key) end
+  end
+end
 panel = require("panel").new(store, {
   openTasks = function() tasksWindow:open() end,
   openSettings = function() settingsWindow:open() end,
@@ -206,48 +350,75 @@ local settingsCallbacks = {
   -- A key saved, forgotten or moved, or another server: a different picker identity.
   connectionChanged = function()
     forgetPicker()
+    require("items").invalidateBinding()
+    -- A press waiting on the old connection hears back from the new one: render() checks it.
+    testInFlight = false
     changed()
   end,
   openWindow = function() settingsWindow:open() end,
   syncNow = syncNow,
-  settingChanged = function(name)
+  -- `verified` is false when a checkbox write didn't read back; `value` is what was chosen.
+  settingChanged = function(name, verified, _, value)
     if name == "showPanel" then
       panel:build()
       -- Home's Show/Hide panel label is fixed when built; relabel it now.
       if home.view then home.rebuild = true end
     elseif name:find("^shade") then
-      shading:update(position, net.status, now)
+      styleCache = nil
+      local _, _, message = connection()
+      shading:update(position, not message and net.status or nil, now)
     elseif RECONNECT_SETTINGS[name] then
-      changed()
+      if verified == false and type(value) == "boolean" then unsaved[name] = value else unsaved[name] = nil end
+      if not checkEnv() then changed() end
     end
   end,
+  -- Says how the connection stands: a setup problem or a refused key at once; otherwise a fresh
+  -- answer from the picker (the character it knows the key by), from a status request made now
+  -- or shared with one already under way, or from the next reply if the connection is busy.
+  -- A cached status from before the press never answers it.
   test = function(done)
     local handle, key, message = connection()
     if not handle then
       done(message)
       return
     end
-    if net.busy then
-      done("Request in progress; try again shortly")
+    if net.blocked then
+      done(KEY_REFUSED)
       return
     end
-    if not net:ready(now) then
-      done(net.message .. "; wait for retry or save a new key")
+    pendingTests[#pendingTests + 1] = {done = done, at = now, failures = net.failures, replies = net.replies}
+    if testInFlight and net.busy then
+      done("Checking the connection…")
       return
     end
-    done("Testing connection…")
-    net:test(now, handle, key, function(ok, _, code)
-      done(ok and "Connected to picker" or (net.message .. " (HTTP " .. tostring(code) .. ")"))
-    end)
+    testInFlight = false
+    if net:ready(now) then
+      done("Checking the connection…")
+      startTest(handle, key)
+      return
+    end
+    done(net.failures > 0 and "Can't reach the picker; retrying" or "Checking the connection…")
   end,
 }
 -- The same settings controls on the hub's settings page and in our own resizable window.
 settings = require("settings").new(store, settingsCallbacks)
 settingsWindow = require("settings").new(store, settingsCallbacks, {windowed = true})
+-- Each keeps the other in step: a choice made in one shows in both.
+settings.peer = settingsWindow
+settingsWindow.peer = settings
 
 -- Shown on the Diagnostics view of the content page, printed to the console by its Print to
--- console button, and sent to the picker.
-local function diagnosticLines()
+-- console button, and sent to the picker. `outbound` (the copy sent to the picker) leaves out
+-- what a switched-off send box covers: with items off, no item, pouch, coin, belt or bank
+-- details; with achievements off, no achievement counts.
+local function diagnosticLines(outbound)
+  local itemsLine = "Items: " .. items:describe() .. "; picker accepts=" .. tostring(net:accepts("items"))
+    .. "; pouch=" .. tostring(net:accepts("pouch")) .. "; belt=" .. tostring(net:accepts("toolbelt"))
+  local bankLine = "Bank: " .. bank:describe(now) .. "; picker accepts=" .. tostring(net:accepts("bank"))
+  local achievementsLine = "Achievements: " .. achievements:describe()
+    .. "; picker accepts=" .. tostring(net:accepts("achievements"))
+  if outbound and not allowed("sendItems") then itemsLine, bankLine = "Items: off", "Bank: off" end
+  if outbound and not allowed("sendAchievements") then achievementsLine = "Achievements: off" end
   local lines = {
     "Chunk Picker 1.0.0",
     "Stdlib: os=" .. type(os) .. " io=" .. type(io) .. " utf8=" .. type(utf8) .. " load=" .. type(load),
@@ -259,14 +430,19 @@ local function diagnosticLines()
     "Server reached: " .. tostring(net.serverConnected),
     "Clock: " .. (net:epoch(now) and "available" or "awaiting HTTP Date"),
     "World channel: id=1; beta=" .. (onBeta() == nil and "unreadable" or tostring(onBeta())),
+    "Game: " .. (playing and "playing" or paused and "paused (world hop or loading)" or "not in game")
+      .. "; unsaved settings=" .. (function()
+        local names = {}
+        for name in pairs(unsaved) do names[#names + 1] = name end
+        table.sort(names)
+        return #names == 0 and "none" or table.concat(names, ",")
+      end)(),
     "Panel: " .. (panel.error or "ready") .. "; storage=" .. tostring(store.writeOK)
       .. "; resizable=" .. tostring(panel.resizable),
     "Payload: " .. (net.payloadWarning or "within 16 KB"),
-    "Achievements: " .. achievements:describe()
-      .. "; picker accepts=" .. tostring(net:accepts("achievements")),
-    "Items: " .. items:describe() .. "; picker accepts=" .. tostring(net:accepts("items"))
-      .. "; pouch=" .. tostring(net:accepts("pouch")) .. "; belt=" .. tostring(net:accepts("toolbelt")),
-    "Bank: " .. bank:describe(now) .. "; picker accepts=" .. tostring(net:accepts("bank")),
+    achievementsLine,
+    itemsLine,
+    bankLine,
     "Shading: " .. shading:describe(),
     "Tasks window: " .. tasksWindow:describe(),
     "Locked warning: " .. warning:describe(),
@@ -303,11 +479,11 @@ local function diagnosticLines()
 end
 -- The picker shows these under the key, so they go there instead of the console.
 local function pickerLines()
-  local lines = diagnosticLines()
+  local lines = diagnosticLines(true)
   for _, line in ipairs(shading:debugLines()) do lines[#lines + 1] = line end
   return lines
 end
-diagnostics = require("diagnostics").new(diagnosticLines)
+diagnostics = require("diagnostics").new(function() return diagnosticLines(false) end)
 home = require("home").new({
   panelShown = function() return store:get("showPanel", "Bool", true) end,
   togglePanel = function()
@@ -351,9 +527,11 @@ end
 -- Redraws the panel, the Tasks window and the Home page from the current state.
 local function render()
   local _, _, message = connection()
+  answerTest(message)
   -- A blocked connection or one that needs the player ends a Sync now; its problem shows.
   if message or net.blocked then
     syncing = false
+    sync:force(false)
     if syncNotify then
       local fn = syncNotify
       syncNotify = nil
@@ -380,6 +558,11 @@ local function render()
 end
 local function enterGame()
   playing = true
+  paused, pausedAt = nil, nil
+  sessionCharacter = require("identity").current()
+  local env = worldEnv()
+  lastEnv = env
+  setEnv(env)
   changed()
   achievements:login(now)
   items:login(now, worldEnv())
@@ -398,10 +581,22 @@ subscribe("OptionalPermissionChanged", function(e)
     render()
   end
 end)
--- Logged out, in the lobby or switching worlds: forget everything read and close the windows.
+-- Ends a Sync now that can't finish, telling whoever pressed it why.
+local function endSync(why)
+  syncing = false
+  sync:force(false)
+  if syncNotify then
+    local fn = syncNotify
+    syncNotify = nil
+    pcall(fn, why)
+  end
+end
+-- Logged out or in the lobby: forget everything read and close the windows.
 local function leaveGame()
   playing = false
-  syncing = false
+  paused, pausedAt = nil, nil
+  sessionCharacter = nil
+  endSync("Log in to sync")
   position = nil
   reason = "Waiting for login"
   net:reset()
@@ -415,24 +610,55 @@ local function leaveGame()
   warning:reset()
   shading:clear("waiting for login")
 end
--- Whether a GameStateChanged state is the in-game one: GameState.GAME when the enum exists,
--- else its numeric value.
-local function inGame(state)
-  local ok, game = pcall(function() return GameState.GAME end)
-  if ok and game ~= nil and state == game then return true end
-  return tonumber(state) == GAME_STATE_FALLBACK
+-- A world hop or loading screen: the same character comes back, so keep the windows and what
+-- was read (quest configs, belt vars, achievements, bank), but stop reporting. The position is
+-- unknown until the game is back, and a request under way is dropped.
+local function pauseGame(label)
+  if not playing and not paused then return end
+  playing = false
+  if not paused then pausedAt = now end
+  paused = label
+  position = nil
+  reason = label
+  net:cancel()
+  endSync(label)
+  warning:reset()
+  shading:clear(label)
+end
+-- Back in the game after a pause: carry on without resending; ServerLogic checks the character.
+local function resumeGame()
+  playing = true
+  paused, pausedAt = nil, nil
+  reason = "Waiting for location"
+  if not panel.window then panel:build() end
+end
+-- Whether a GameStateChanged state is `name`: the GameState enum value when it exists, else
+-- the documented number.
+local function stateIs(state, name)
+  local ok, value = pcall(function() return GameState[name] end)
+  if ok and value ~= nil and state == value then return true end
+  return tonumber(state) == GAME_STATES[name]
 end
 subscribe("GameStateChanged", function(e)
-  if inGame(e.newState) then enterGame() else leaveGame() end
+  local state = e.newState
+  if stateIs(state, "GAME") then
+    if paused then resumeGame() else enterGame() end
+  elseif stateIs(state, "LOGINSCREEN") or stateIs(state, "LOBBY") then
+    leaveGame()
+  elseif stateIs(state, "SWITCH_WORLD") then
+    pauseGame("Reconnecting…")
+  elseif playing or paused then
+    pauseGame("Loading…")
+  end
 end)
 -- Move windows back on screen in place; each rebuilds only if it can't be moved.
 subscribe("WindowSizeChanged", function()
   panel:clamp()
   tasksWindow:clamp()
-  settingsWindow:build()
+  settingsWindow:clamp()
 end)
--- Terrain heights may load after the shading was built.
-subscribe("WorldCreated", function() shading:worldChanged() end)
+-- Terrain heights may load after the shading was built; a new region retries afresh.
+subscribe("WorldCreated", function() shading:worldChanged(true) end)
 subscribe("WorldUpdated", function() shading:worldChanged() end)
 subscribe("SkillTransmit", function(e)
   if playing then progress:skill(e, now) end
@@ -465,7 +691,6 @@ local function readAll()
   achievements:tick(now)
   items:tick(now, worldEnv())
   bank:tick(now)
-  net:tick(now)
 end
 
 -- What the next report carries. One standalone part (achievements first, then items, then bank)
@@ -512,27 +737,13 @@ local function onReply(choice, reported, ok, payload, status, code)
     if choice.bank then bank:partSent(choice.bank, now) end
     if net:accepts("bank") then bank:sync(status, now) end
     if payload.diagnostics then lastDiagnostics = now end
-    -- A Sync now is done once an ordinary report lands, after any standalone parts.
-    if not choice.standalone then
-      syncing = false
-      sync:force(false)
-      if syncNotify then
-        local fn = syncNotify
-        syncNotify = nil
-        pcall(fn, "Synced")
-      end
-    end
+    -- A Sync now is done once an ordinary report sent after the press lands, after any
+    -- standalone parts. A reply to an older report leaves "Syncing…" up.
+    if syncing and not choice.standalone and choice.syncToken == syncToken then endSync("Synced") end
     return
   end
   -- A refused key ends a Sync now at once, so its problem shows instead of "Syncing…".
-  if code == 401 then
-    syncing = false
-    if syncNotify then
-      local fn = syncNotify
-      syncNotify = nil
-      pcall(fn, "Key not accepted; paste a new key in Settings")
-    end
-  end
+  if code == 401 then endSync("Key not accepted; paste a new key in Settings") end
   -- A refused standalone part backs off that sender; ordinary reports just retry.
   if not REFUSED[code] or not payload then return end
   for _, entry in ipairs(STANDALONE) do
@@ -546,6 +757,8 @@ end
 
 -- Sends `choice` with the current position.
 local function sendReport(handle, key, reportWorld, choice)
+  -- Only a report sent under the current Sync now press can end it.
+  choice.syncToken = syncing and syncToken or nil
   -- The position this report carries; the reply acknowledges it even if the player moved since.
   local reported = position
   local diagnosticsDue = not lastDiagnostics or now - lastDiagnostics >= DIAGNOSTICS_EVERY
@@ -579,39 +792,67 @@ local function maybeFetchTasks(handle, key)
   net:fetchTasks(now, handle, key, function() render() end, tasksFrom)
 end
 
+-- Another character in the same session (a missed lobby event): start everything afresh.
+-- A name that can't be read yet (loading) changes nothing.
+local function checkCharacter()
+  local character = require("identity").current()
+  if not character then return end
+  if sessionCharacter and character ~= sessionCharacter then
+    forgetPicker()
+    leaveGame()
+    enterGame()
+  end
+  sessionCharacter = character
+end
 subscribe("ServerLogic", function()
   if not playing then
-    -- In case the login GameStateChanged was missed or carried a state not recognised above.
+    -- In case the login GameStateChanged was missed or carried a state not recognised above. A
+    -- pause lifts this way only once it has outlasted any loading screen.
+    if paused and now - (pausedAt or now) < PAUSE_FALLBACK then return end
     local ok, available = pcall(Player.IsAvailable)
-    if ok and available then enterGame() else return end
+    if not ok or not available then return end
+    if paused then resumeGame() else enterGame() end
   end
+  checkCharacter()
+  checkEnv()
   readAll()
   checkPicker()
   local handle, key, message = connection()
   local choice = chooseReport()
   -- Read once per send, so a setting that fails between checks still can't go out as live.
   local reportWorld = handle and world()
+  if handle and not reportWorld then checkEnv() end
   if reportWorld and sync:due(now, choice.hasProgress) and net:ready(now) then
     sendReport(handle, key, reportWorld, choice)
   elseif handle then
     maybeFetchTasks(handle, key)
   end
-  shading:update(position, net.status, now)
-  -- The toast follows the same reading as the panel: this chunk's status, or its `nearby` row,
-  -- and only from a connection that may send (never a paused character's last status).
+  -- The shading, the toast and the panel follow the same reading: this chunk's status, or its
+  -- `nearby` row, and only from a connection that may send (never a paused character's status).
   local status = not message and net.status or nil
+  shading:update(position, status, now)
   chunkNames:remember(status)
   warning:update(access.resolve(position, status, chunkNames), now, not message)
   warning:roll(status, now)
   render()
 end)
--- Draw supplies a documented elapsed time even when the Lua os library is absent.
+-- Draw supplies a documented elapsed time even when the Lua os library is absent. A client that
+-- stops drawing (minimised) stops Draw, so Logic advances the clock in its place, and the time
+-- it added is taken off the next Draw's delta.
+local logicTicks, logicCredit = 0, 0
 subscribe("Draw", function(e)
   local delta = tonumber(e.timeDeltaSecs)
-  if delta and delta >= 0 and delta < 60 then now = now + delta end
+  if delta and delta >= 0 and delta < 60 then now = now + math.max(0, delta - logicCredit) end
+  logicTicks, logicCredit = 0, 0
 end)
 local lastRender = -1
 subscribe("Logic", function()
+  logicTicks = logicTicks + 1
+  if logicTicks > DRAWLESS_TICKS then
+    now = now + LOGIC_STEP
+    logicCredit = logicCredit + LOGIC_STEP
+  end
+  -- The only place a stuck request times out: once per client tick.
   net:tick(now)
   -- A click in the Tasks window redraws it on the very next client tick.
   if tasksWindow.dirty then renderTasks() end
@@ -621,6 +862,8 @@ subscribe("Logic", function()
     lastRender = math.floor(now)
     panel:savePosition()
     panel:ensure()
+    retryUnsaved()
+    settings:tick()
     settingsWindow:tick()
     if playing then tasksWindow:tick() end
     render()
@@ -633,6 +876,7 @@ function PluginShutdown()
   for _, s in ipairs(subscriptions) do pcall(function() s.event.Unsubscribe(s.ref) end) end
   subscriptions = {}
   net:cancel()
+  items:seal()
   panel:destroy()
   tasksWindow:destroy()
   warning:destroy()
