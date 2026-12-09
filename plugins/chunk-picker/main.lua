@@ -531,6 +531,7 @@ local function render()
   -- A blocked connection or one that needs the player ends a Sync now; its problem shows.
   if message or net.blocked then
     syncing = false
+    sync:force(false)
     if syncNotify then
       local fn = syncNotify
       syncNotify = nil
