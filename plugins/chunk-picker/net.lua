@@ -139,6 +139,11 @@ function M.build(seq, epoch, report)
   return body, payload, warning
 end
 
+-- True for a GET /tasks path (with or without ?from=).
+function M.isTasks(path)
+  return type(path) == "string" and path:sub(1, #M.TASKS) == M.TASKS
+end
+
 local STATES = {unlocked = true, locked = true, available = true, unknown = true}
 -- Status `nearby` rows become a map-square-id -> state map. Bad rows are dropped, never fatal:
 -- the top-level state alone still drives the panel.
@@ -260,6 +265,7 @@ function M.new(options)
     if not self:ready(now) then return false end
     self.busy = true
     self.startedAt = now
+    self.requestPath = path
     local generation = self.generation
     local function complete(response)
       if generation ~= self.generation or not self.busy then return end
@@ -281,7 +287,7 @@ function M.new(options)
         self.clockAt = current
       end
       local ok, status = pcall(json.decode, response.data or "")
-      if path and path:sub(1, #M.TASKS) == M.TASKS then
+      if M.isTasks(path) then
         local list = taskReply(response, path, code, ok, status, current)
         if done then done(list ~= nil, list, code) end
         return
@@ -373,13 +379,21 @@ function M.new(options)
   function self:tick(now)
     -- Guard against a transport that never calls its callback; cancellation fences late callbacks.
     if self.busy and now - self.startedAt > M.TIMEOUT then
+      local tasks = M.isTasks(self.requestPath)
       self:cancel()
+      remember({code = 0, timedOut = true, failed = false,
+        errorInfo = "Local " .. M.TIMEOUT .. " s timeout"})
+      if tasks then
+        -- A stuck task list never touches the connection: status, accepts and reports go on.
+        self.tasksMessage = "task list unavailable, retrying"
+        self.tasksNextAt = now + M.TASKS_RETRY
+        self.nextAt = math.max(self.nextAt, now + 1)
+        return
+      end
       self.failures = self.failures + 1
       self.nextAt = now + backoff(self.failures)
       self.status = nil
       self.message = "Picker unreachable, retrying"
-      remember({code = 0, timedOut = true, failed = false,
-        errorInfo = "Local " .. M.TIMEOUT .. " s timeout"})
     end
   end
   return self

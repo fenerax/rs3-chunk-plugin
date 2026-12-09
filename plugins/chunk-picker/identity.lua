@@ -3,7 +3,7 @@
 -- as the first one's. The name stays in local storage; it is never sent to the picker.
 -- Anything uncertain (no name yet, storage that can't be read or written) pauses sending.
 local M = {}
-M.MISMATCH = "Key saved on another character; see Settings"
+M.MISMATCH = "Key saved on another character; save this character's own key in Settings"
 M.WAITING = "Waiting for your character name"
 M.STORAGE = "Can't check which character owns the key; paused"
 M.UNFINISHED = "Key save didn't finish; save the key again"
@@ -78,10 +78,30 @@ function M.save(store, key)
     return "Key saved but not tied to this character; Save again"
   end
 end
--- Explicitly binds an existing key to `name` with read-back verification.
+-- Ties a saved key that has no owner yet (one saved before keys had owners) to `name`, with
+-- read-back verification. A key bound to another character is never moved: that character's
+-- progress would go out under this one, so the player pastes this character's own key instead.
+-- Returns true and a line for Settings, or false and the reason it was refused.
+M.OTHERS = "That key is another character's; paste this character's own key and Save"
 function M.bind(store, name)
-  if type(name) ~= "string" or name == "" then return false end
-  return wrote(store, "keyOwner", name)
+  if type(name) ~= "string" or name == "" then return false, "Log in to the character first" end
+  local readKey, key = store:read("personalKey", "String")
+  if not readKey then return false, "Couldn't read the saved key; try again" end
+  if key == nil or key == "" then return false, "Save a key first" end
+  local readable, owner = store:read("keyOwner", "String")
+  -- An owner that can't be read might be an unfinished Save; only Save can settle that.
+  if not readable or owner == M.PENDING then return false, "Save the key again first" end
+  if owner == name then return true, "Key already used on " .. name end
+  if owner ~= nil and owner ~= "" then return false, M.OTHERS end
+  if not wrote(store, "keyOwner", name) then return false, "Couldn't save that; try again" end
+  return true, "Key now used on " .. name
+end
+-- True when a key is saved but tied to no character: the only case "Use key on this
+-- character" may settle. Unreadable storage counts as not unbound.
+function M.unbound(store)
+  local readKey, key = store:read("personalKey", "String")
+  local readOwner, owner = store:read("keyOwner", "String")
+  return readKey and readOwner and key ~= nil and key ~= "" and (owner == nil or owner == "") or false
 end
 -- Each manifest server keeps its own key and owner. The selected server's pair stays in
 -- personalKey and keyOwner, so a key saved before servers had their own belongs to the one
@@ -111,16 +131,31 @@ function M.switch(store, from, to)
   local readSaved, saved = store:read(toKey, "String")
   local readSavedOwner, savedOwner = store:read(toOwner, "String")
   if not readSaved or not readSavedOwner then return failed end
-  -- An empty owner reads as unbound, the same as none.
-  local function undo() store:set("keyOwner", "String", owner or "") end
+  -- Puts `from`'s pair back, but only while the server still reads as `from`: a write that
+  -- landed without reading back (or a server that can't be read) leaves keyOwner at PENDING,
+  -- so from's key is never live under `to`. The parked copy goes too, so the selected pair
+  -- still lives in one place and Forget leaves nothing behind.
+  local function rollback()
+    local readServer, server = store:read("server", "String")
+    if not readServer or (server or from) ~= from then return false end
+    if not wrote(store, "keyOwner", owner or "") then
+      -- A write refused outright may have left the owner as it was, which is just as good.
+      local readBack, current = store:read("keyOwner", "String")
+      if not readBack or (current or "") ~= (owner or "") then return false end
+    end
+    store:forget(fromKey, fromOwner)
+    return true
+  end
   if not wrote(store, "keyOwner", M.PENDING) then
-    undo()
+    -- The write may still have landed; try to put the owner back, else Save settles it.
+    if not rollback() then return "Server switch stopped halfway; save the key again" end
     return failed
   end
   if not wrote(store, "server", to) then
-    undo()
+    if not rollback() then return "Server switch stopped halfway; save the key again" end
     return failed
   end
+  -- From here the server is `to` and keyOwner is PENDING: any failure leaves sending paused.
   -- A parked key always has an owner; if that went missing, Save settles it.
   local loaded
   if saved and saved ~= "" then

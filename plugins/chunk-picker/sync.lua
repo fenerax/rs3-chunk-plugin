@@ -25,8 +25,10 @@ function M.new()
   function self:force(on) self.forced = on ~= false or nil end
   -- `progress` is true when the report carries anything besides the position.
   function self:due(now, progress)
-    -- Wait after a move so walking across a border doesn't send every square.
-    if not self.candidate or not self.since or now - self.since < M.MOVE_SETTLE_S then return false end
+    -- Wait after a move so walking across a border doesn't send every square. Sync now skips
+    -- the wait: the player asked for this report, and the position is already a valid read.
+    if not self.candidate or not self.since then return false end
+    if not self.forced and now - self.since < M.MOVE_SETTLE_S then return false end
     return progress or self.forced or self.sent ~= location.signature(self.candidate)
       or not self.lastSent or now - self.lastSent >= M.HEARTBEAT_S
   end

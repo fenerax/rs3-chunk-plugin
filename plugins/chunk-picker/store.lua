@@ -13,7 +13,7 @@ M.keys = {
   "beta", "collapsed", "panelX", "panelY", "panelW", "panelH", "panelLayout",
   "settingsWindow", "settingsX", "settingsY", "settingsW", "settingsH",
   "tasksWindow", "tasksView", "tasksX", "tasksY", "tasksW", "tasksH",
-  "sequence", "itemJournal",
+  "sequence", "itemJournal", "itemJournals",
 }
 function M.new(db)
   local self = {db = db, writeOK = true}
@@ -39,14 +39,18 @@ function M.new(db)
     end)
     return ok, value
   end
+  -- Deletes one key; true only once it is confirmed gone.
+  function self:delete(key)
+    pcall(function() self.db:Delete(key) end)
+    local ok, exists = pcall(function() return self.db:CheckExists(key) end)
+    return ok and not exists
+  end
   -- The owner goes only once the key is confirmed gone, so a failed delete can't leave an
   -- unbound key behind for the next character to pick up. Names default to the selected
   -- server's pair; identity.parked names another server's.
   function self:forget(keyName, ownerName)
     keyName, ownerName = keyName or "personalKey", ownerName or "keyOwner"
-    pcall(function() self.db:Delete(keyName) end)
-    local ok, exists = pcall(function() return self.db:CheckExists(keyName) end)
-    if not ok or exists then return false end
+    if not self:delete(keyName) then return false end
     pcall(function() self.db:Delete(ownerName) end)
     return true
   end

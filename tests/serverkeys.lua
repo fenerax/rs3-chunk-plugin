@@ -70,6 +70,56 @@ assert(identity.save(store, 'homekey') == nil and check:check(key()) == nil)
 values.personalKey_scratch, values.keyOwner_scratch = 'oldkey', nil
 assert(select('scratch') == nil and key() == 'oldkey' and check:check(key()) == identity.UNFINISHED)
 
+-- A switch that stops partway. The server write fails outright: the owner comes back and the
+-- parked copy goes, so the pair still lives in one place.
+local function fresh()
+  for k in pairs(values) do values[k] = nil end
+  values.server, values.personalKey, values.keyOwner = 'scratch', 'scratchkey', 'Alpha'
+  values.personalKey_home, values.keyOwner_home = 'homekey', 'Alpha'
+  who = 'Alpha'
+end
+fresh(); broken['set:server'] = true
+assert(select('home') == "Couldn't switch servers; try again"); broken['set:server'] = nil
+assert(values.server == 'scratch' and values.keyOwner == 'Alpha' and check:check(key()) == nil)
+assert(values.personalKey_scratch == nil and values.keyOwner_scratch == nil, 'no parked copy left behind')
+-- The server write lands but can't be read back: the server may be home now, so scratch's key
+-- must not stay live; keyOwner stays PENDING and Save settles it.
+fresh()
+local realGet = PersistentDB.GetString
+PersistentDB.GetString = function(self, k) if k == 'server' and values.server == 'home' then error('storage unavailable') end return realGet(self, k) end
+assert(select('home'):find('save the key again')); PersistentDB.GetString = realGet
+assert(values.server == 'home' and values.keyOwner == identity.PENDING and check:check(key()) == identity.UNFINISHED)
+assert(values.personalKey_scratch == 'scratchkey', "scratch's key stays parked for its own server")
+assert(identity.save(store, 'homekey') == nil and check:check(key()) == nil)
+-- The PENDING write fails: the owner is put back (it never changed) and nothing pauses.
+fresh(); broken['set:keyOwner'] = true
+local reply = select('home'); broken['set:keyOwner'] = nil
+assert(reply == "Couldn't switch servers; try again" and values.server == 'scratch' and values.keyOwner == 'Alpha' and check:check(key()) == nil)
+-- Loading home's key fails after the server changed: paused, never scratch's key under home.
+fresh(); broken['set:personalKey'] = true
+assert(select('home'):find('save the key again')); broken['set:personalKey'] = nil
+assert(values.server == 'home' and check:check(key()) == identity.UNFINISHED)
+
+-- Use key on this character: only an unbound key, never another character's.
+fresh(); who = 'Bravo'
+assert(not identity.unbound(store))
+local ok, line = identity.bind(store, 'Bravo')
+assert(ok == false and line == identity.OTHERS and values.keyOwner == 'Alpha', "Alpha's key never moves to Bravo")
+ok, line = identity.bind(store, 'Alpha'); assert(ok and line == 'Key already used on Alpha')
+values.keyOwner = identity.PENDING
+ok, line = identity.bind(store, 'Bravo'); assert(not ok and line == 'Save the key again first' and values.keyOwner == identity.PENDING)
+broken['get:keyOwner'] = true
+assert(not identity.unbound(store))
+ok, line = identity.bind(store, 'Bravo'); assert(not ok and line == 'Save the key again first'); broken['get:keyOwner'] = nil
+values.keyOwner = ''; assert(identity.unbound(store))
+broken['set:keyOwner'] = true
+ok, line = identity.bind(store, 'Bravo'); assert(not ok and line == "Couldn't save that; try again"); broken['set:keyOwner'] = nil
+ok, line = identity.bind(store, 'Bravo'); assert(ok and line == 'Key now used on Bravo' and values.keyOwner == 'Bravo')
+assert(not identity.unbound(store))
+ok, line = identity.bind(store, nil); assert(not ok and line == 'Log in to the character first')
+values.personalKey = nil; values.keyOwner = nil; assert(not identity.unbound(store))
+ok, line = identity.bind(store, 'Bravo'); assert(not ok and line == 'Save a key first')
+
 -- Before any choice: scratch while the manifest lists it (beta), else its first server, so a
 -- Hub build with only production connects there.
 values.server = nil

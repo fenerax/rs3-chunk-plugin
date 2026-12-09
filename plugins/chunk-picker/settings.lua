@@ -36,11 +36,33 @@ M.MIN_W, M.MIN_H, M.CHROME = 360, 300, 60
 M.DEFAULT_W, M.DEFAULT_H, M.MIN_TABS_H = 520, 640, 200
 -- On the hub's page, the room above the tabs taken by the "Open in a bigger window" button.
 M.HUB_BUTTON_H = 60
+-- Where a player gets a key. ">" rather than an arrow: the game font has no arrow glyph.
+M.KEY_HINT = "Get a key at chunkpicker.ca > More > Game plugin"
+-- A choice row's label line, with the active choice marked "• " like the Tasks window's views.
+-- PrettyUI buttons can't be relabelled in place, and rebuilding would jump back to the first tab,
+-- so the mark lives in the line above the buttons, which can change in place.
+function M.choiceLine(title, choices, value)
+  local names, found = {}, false
+  for i, choice in ipairs(choices) do
+    local active = choice[1] == value
+    found = found or active
+    names[i] = (active and "• " or "") .. choice[2]
+  end
+  if not found then names[#names + 1] = "• Custom" end
+  return title .. ": " .. table.concat(names, "  ")
+end
+-- The look every choice starts at, as {key, kind, value} entries: the defaults' look code read
+-- back, so Reset look and a shared code can never disagree about what the defaults are.
+function M.defaultLook()
+  return lookcode.decode(lookcode.encode(function(_, _, default) return default end))
+end
 -- options.windowed: build into our own movable, resizable window on the plugin layer instead of the
 -- hub's settings page, whose size the hub fixes.
 function M.new(store, callbacks, options)
   options = options or {}
   local self = {failures = {}, labels = {}, previews = {}, windowed = options.windowed}
+  -- The other instance (hub page or window) showing the same settings; main pairs them.
+  self.peer = nil
   local get = function(...) return store:get(...) end
   -- The window's position and size, or nil when PrettyUI's root can't be read.
   local function geometry()
@@ -72,13 +94,23 @@ function M.new(store, callbacks, options)
     self.picker = nil
     self.codeField = nil
     self.colourResult = nil
+    self.keyStatus = nil
+    self.serverLabel = nil
+    self.stale = nil
   end
   -- The Connection and Colours tabs each have a result line; both show the latest message.
+  -- It is kept, so a rebuild (a peer's checkbox, a key becoming bound) shows it again.
   function self:message(value)
+    self.lastMessage = value
     for _, line in ipairs({self.result, self.colourResult}) do
       pcall(function() line.content = value end)
     end
   end
+  -- Rebuild on the next tick: a checkbox (which can't be set in place) or the "Use key on this
+  -- character" button changed.
+  function self:markStale() self.stale = true end
+  -- Whether the saved key is unbound, as the Connection tab was built for.
+  self.builtUnbound = nil
   -- Build each section on its own: on beta one failing control used to blank everything below it.
   local function section(name, fn)
     local ok, err = pcall(fn)
@@ -101,13 +133,18 @@ function M.new(store, callbacks, options)
       return style.fill.available
     end
   end
-  -- Brings every choice label, the look code and the colour previews up to date.
+  -- Brings every choice label, the look code, the colour previews and the key and server lines
+  -- up to date in place.
   local function refresh()
     for key, entry in pairs(self.labels) do
       pcall(function()
-        entry.text.content = entry.title .. ": " .. entry.name(store:get(key, "String", entry.default))
+        entry.text.content = M.choiceLine(entry.title, entry.choices, store:get(key, "String", entry.default))
       end)
     end
+    if self.keyStatus then
+      pcall(function() self.keyStatus.content = keyLine(store:get("personalKey", "String", "")) end)
+    end
+    if self.serverLabel then pcall(function() self.serverLabel.content = "Server: " .. store:server() end) end
     if self.codeField then pcall(function() self.codeField:SetText(lookcode.encode(get), false) end) end
     for target, entry in pairs(self.previews) do
       pcall(function()
@@ -117,9 +154,18 @@ function M.new(store, callbacks, options)
       end)
     end
   end
+  self.refresh = refresh
+  -- Keeps the other instance in step: in place for choices and colours, a rebuild for checkboxes.
+  local function peers(rebuild)
+    local peer = self.peer
+    if not peer then return end
+    if rebuild then peer:markStale() elseif peer.refresh then peer.refresh() end
+  end
+  self.peers = peers
   local function changed(key)
     refresh()
-    callbacks.settingChanged(key)
+    peers(false)
+    callbacks.settingChanged(key, true, self)
   end
   local function setColour(target, rgb)
     if target == "lockedBorder" or target == "rollableBorder" then
@@ -143,14 +189,8 @@ function M.new(store, callbacks, options)
   -- A labelled row of buttons that stores one String choice.
   -- choices are {value, label} pairs; a stored value not among them shows as "Custom".
   local function choiceRow(page, key, title, default, choices)
-    local function name(value)
-      for _, choice in ipairs(choices) do
-        if choice[1] == value then return choice[2] end
-      end
-      return "Custom"
-    end
-    self.labels[key] = {text = page:AddText(title .. ": " .. name(store:get(key, "String", default))),
-      title = title, name = name, default = default}
+    self.labels[key] = {text = page:AddText(M.choiceLine(title, choices, store:get(key, "String", default))),
+      title = title, default = default, choices = choices}
     for i, choice in ipairs(choices) do
       page:AddSimpleButton(choice[2], function()
         store:set(key, "String", choice[1])
@@ -167,13 +207,27 @@ function M.new(store, callbacks, options)
     end
     page:AddCheckboxButton(choices, {onChange = function(_, _, name, selected)
       store:set(name, "Bool", selected)
-      callbacks.settingChanged(name)
+      -- Read back: a write that didn't stick is reported, and main keeps reports paused (beta,
+      -- send switches) and retries it rather than sending under the old value.
+      local ok, stored = store:read(name, "Bool")
+      local verified = ok and stored == selected
+      if not verified then self:message("Couldn't save that setting; reports pause until it saves") end
+      peers(true)
+      callbacks.settingChanged(name, verified, self, selected)
     end})
+  end
+  -- After a key, server or binding change: both instances show the new key and server, and the
+  -- "Use key on this character" button follows whether the key is now unbound.
+  local function connectionChanged()
+    callbacks.connectionChanged(self)
+    refresh()
+    peers(false)
   end
   local function connection(page)
     local key
     section("intro", function()
-      page:AddText("Sends your location, levels, quests, completed achievements and your items (worn, backpack, coin pouch, tool belt and bank) to the picker you choose, and nothing else.")
+      page:AddText(M.KEY_HINT)
+      page:AddText("Sends your location, levels, quests, achievements and items (worn, backpack, pouch, tool belt and bank) to your picker, and nothing else.")
     end)
     section("server", function()
       local names = {}
@@ -186,17 +240,15 @@ function M.new(store, callbacks, options)
       end
       -- A Hub build has one server, so there is nothing to choose.
       if #names == 1 then return end
-      local label = page:AddText("Server: " .. store:server())
+      self.serverLabel = page:AddText("Server: " .. store:server())
       -- Plain buttons, not a combo box: the combo box opened empty in the beta settings layer.
       for i, name in ipairs(names) do
         -- Each server has its own saved key; see identity.switch.
         page:AddSimpleButton(name, function()
           local from = store:server()
           local failed = identity.switch(store, from, name)
-          callbacks.connectionChanged()
+          connectionChanged()
           local saved = store:get("personalKey", "String", "")
-          label.content = "Server: " .. store:server()
-          if self.keyStatus then self.keyStatus.content = keyLine(saved) end
           if failed then
             self:message(failed)
           elseif from ~= name then
@@ -220,7 +272,7 @@ function M.new(store, callbacks, options)
       key = page:AddTextField(fieldOptions)
     end)
     section("buttons", function()
-      page:AddSimpleButton("Save", function()
+      page:AddSimpleButton("Save & connect", function()
         if not key then
           self:message("Key field unavailable; see Diagnostics")
           return
@@ -236,14 +288,16 @@ function M.new(store, callbacks, options)
         end
         -- The key belongs to the character it was saved on; see identity.lua.
         local failed = identity.save(store, text)
-        callbacks.connectionChanged()
+        connectionChanged()
         if failed then
           self:message(failed)
           return
         end
         pcall(function() key:SetText("", false) end)
-        self:message("Key saved, ends " .. text:sub(-4))
-        if self.keyStatus then self.keyStatus.content = keyLine(text) end
+        local saved = "Key saved, ends " .. text:sub(-4)
+        self:message(saved)
+        -- Check it straight away, so the player sees which character the picker knows.
+        callbacks.test(function(result) self:message(saved .. ". " .. result) end)
       end)
       page:AddSimpleButton("Test connection", function()
         callbacks.test(function(message) self:message(message) end)
@@ -258,34 +312,22 @@ function M.new(store, callbacks, options)
         local forgotten = store:forget()
           and store:forget(identity.parked(store:server()))
         if key then key:SetText("", false) end
-        callbacks.connectionChanged()
+        connectionChanged()
         self:message(forgotten and "Key forgotten" or "Couldn't remove the key; try again")
-        if forgotten and self.keyStatus then self.keyStatus.content = keyLine("") end
       end)
-      -- Moves the local binding only; a picker-side name change requires a new key.
-      page:AddSimpleButton("Use key on this character", function()
-        local name = identity.current()
-        if not name then
-          self:message("Log in to the character first")
-          return
-        end
-        if store:get("personalKey", "String", "") == "" then
-          self:message("Save a key first")
-          return
-        end
-        local readable, owner = store:read("keyOwner", "String")
-        -- An owner that can't be read might be an unfinished Save; only Save can settle that.
-        if not readable or owner == identity.PENDING then
-          self:message("Save the key again first")
-          return
-        end
-        local saved = identity.bind(store, name)
-        callbacks.connectionChanged()
-        self:message(saved and ("Key now used on " .. name) or "Couldn't save that; try again")
-      end, {inline = true})
-      self.result = page:AddText({text = "Save your key, then test the connection.",
+      -- Only for a key saved before keys had owners. A key bound to another character never
+      -- moves; that character's progress would go out under this one. Moves the local binding
+      -- only; a picker-side name change requires a new key.
+      self.builtUnbound = identity.unbound(store)
+      if self.builtUnbound then
+        page:AddSimpleButton("Use key on this character", function()
+          local _, reply = identity.bind(store, identity.current())
+          connectionChanged()
+          self:message(reply)
+        end, {inline = true})
+      end
+      self.result = page:AddText({text = self.lastMessage or "Save your key to connect.",
         height = 48, maxLines = 2})
-      page:AddText("A RuneScape-name change in the picker can revoke your key. Create a new key and pair again, even after Undo.")
     end)
     section("options", function()
       checkboxes(page, {
@@ -296,9 +338,8 @@ function M.new(store, callbacks, options)
         {"showPanel", "Show panel"},
       }, true)
       checkboxes(page, {{"beta", "I'm playing on the beta world (the picker ticks nothing)"}}, false)
-      page:AddText("The picker may tick tasks for achievements you completed and gear you own; other progress waits for review there. Nothing here unlocks a chunk.")
-      page:AddText("Pending equipment journals stay on disk, separately for each character and key. Forget key does not erase them. Up to 8 journals of 32 events are kept; when full, new observations stay in memory only. See Diagnostics.")
-      page:AddText("Equipment journals, including beta/unknown observations, can enter PC and picker backups. The picker keeps an encrypted cloud backup in the United States. See PRIVACY.md for retention and deletion details.")
+      page:AddText("Nothing here unlocks a chunk. A name change in the picker can revoke your key; make a new one.")
+      page:AddText("Pending equipment journals stay on this PC per character and key, even after Forget key, and can enter PC and picker backups (an encrypted cloud copy in the United States). See PRIVACY.md.")
     end)
   end
   local function look(page)
@@ -326,6 +367,25 @@ function M.new(store, callbacks, options)
       choiceRow(page, "shadePartner", "Chunks only a partner unlocked", "outline",
         {{"outline", "Outline"}, {"tint", "Light tint"}, {"off", "Off"}})
       page:AddText("Pick exact colours on the Colours tab.")
+    end)
+    section("reset", function()
+      page:AddSimpleButton("Reset look", function()
+        local grid = store:get("shadeGrid", "Bool", true)
+        local failed = false
+        for _, entry in ipairs(M.defaultLook()) do
+          if not store:set(entry[1], entry[2], entry[3]) then failed = true end
+        end
+        if self.picker then
+          pcall(function() self.picker:SetValue(opaque(current(M.TARGETS[1][1]) or M.NEUTRAL), false) end)
+        end
+        -- The grid line is a checkbox, which only a rebuild can show.
+        if grid ~= store:get("shadeGrid", "Bool", true) then
+          self:markStale()
+          peers(true)
+        end
+        changed("shadeColours")
+        self:message(failed and "Couldn't reset every setting; try again" or "Look reset to the defaults")
+      end, {tooltip = "Borders, fills and colours back to how they started"})
     end)
   end
   local function colours(page)
@@ -389,7 +449,12 @@ function M.new(store, callbacks, options)
           self:message("That isn't a whole look code (it starts CP1.)")
           return
         end
+        local grid = store:get("shadeGrid", "Bool", true)
         for _, entry in ipairs(entries) do store:set(entry[1], entry[2], entry[3]) end
+        if grid ~= store:get("shadeGrid", "Bool", true) then
+          self:markStale()
+          peers(true)
+        end
         if self.picker then
           pcall(function() self.picker:SetValue(opaque(current(target) or M.NEUTRAL), false) end)
         end
@@ -420,6 +485,7 @@ function M.new(store, callbacks, options)
   -- The hub's own page: its size is fixed by the hub, so offer the window instead of a title.
   function self:mount(parent)
     self:destroy()
+    self.parent = parent
     self.failures = {}
     local view = prettyui.SimpleView.new(parent, {width = parent.width, height = parent.height})
     self.view = view
@@ -464,9 +530,40 @@ function M.new(store, callbacks, options)
       self.failures[#self.failures + 1] = "window: " .. self.error
     end
   end
+  -- Keeps the window on screen after the game window shrinks, in place: rebuilding it here
+  -- dropped whatever tab and half-typed key the player had.
+  function self:clamp()
+    if not self.window then return end
+    local x, y = require("layout").clamp(self.window)
+    if x and self.built then
+      self.built.x, self.built.y = x, y
+      store:set("settingsX", "Int", x)
+      store:set("settingsY", "Int", y)
+    end
+  end
+  -- Whether this instance must rebuild: a peer changed a checkbox, or the key became bound or
+  -- unbound since the Connection tab was built.
+  local function outdated()
+    return self.stale or (self.view ~= nil and self.builtUnbound ~= nil
+      and self.builtUnbound ~= identity.unbound(store))
+  end
+  -- The hub's page has no tick of its own; main calls this once a second. A hidden page waits:
+  -- the hub mounts it afresh when it opens again.
+  function self:hubTick()
+    if self.windowed or not self.view or not outdated() then return end
+    local parent = self.parent
+    if not require("home").visible(parent) then return end
+    local ok = pcall(function() self:mount(parent) end)
+    if not ok then self.stale = nil end
+  end
   -- Once a second: follow close, moves and resizes. A new size rebuilds the tabs to fill it, but only
   -- after it has held for a second so a resize in progress isn't interrupted.
   function self:tick()
+    if not self.windowed then return self:hubTick() end
+    if self.window and outdated() then
+      self:build()
+      return
+    end
     if not store:get("settingsWindow", "Bool", false) then
       if self.window then self:destroy() end
       return

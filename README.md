@@ -177,14 +177,18 @@ change and every minute. They go after any achievement part, alone in a report,
 when the reading or the worn journal changed. A container the plugin can't read
 is sent as `null`, never as empty. Items worn while the picker wasn't listening
 wait in local storage until the destination acknowledges delivery. Journals are
-separate for each character, manifest server and key binding. The store holds
-up to eight journals, 32 events each, within 64 KiB. Only empty, acknowledged
-slots are reused; pending journals are never evicted. At capacity, a new
-destination's observations stay in memory only and Diagnostics says the journal
-storage is full. They can be lost on closing the plugin. An unreadable or oversized
-store is preserved and new observations stay in memory. The old single-slot
-journal migrates with its recorded owner and waits for that owner's selected
-key before it can be sent. Old slots did not record a destination, so the first
+separate for each character, manifest server and key binding, each under its
+own storage key, so two game clients on one PC never rewrite each other's
+journal. The store holds up to eight journals, 32 events each, within 64 KiB.
+Only empty, acknowledged slots are reused; pending journals are never evicted.
+At capacity, a new destination's observations stay in memory only and
+Diagnostics says the journal storage is full. They can be lost on closing the
+plugin. A journal that can't be read, or that a newer plugin wrote, is left as
+it is: storage is tried again every ten seconds, and new observations stay in
+memory meanwhile. Journals from the older shared store move to their own keys
+only once the copy reads back, and unacknowledged events are never dropped on
+the way. The old single-slot journal migrates with its recorded owner and
+waits for that owner's selected key before it can be sent. Old slots did not record a destination, so the first
 selected key belonging to that owner supplies the migration binding. Key
 fingerprints identify destinations without storing another copy of the key.
 Forgetting a key or disabling item reports does not erase pending journals.

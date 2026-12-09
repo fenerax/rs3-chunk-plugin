@@ -106,13 +106,23 @@ w.root:SetPos(400,75); emit('Logic'); assert(values.panelX==400 and values.panel
 w.root.children[1].action(); emit('Logic'); w=windows[#windows]
 assert(values.collapsed==true); assert(w.options.height==37); assert(w.title:find('13613'))
 w.root.children[1].action(); emit('Logic'); assert(values.collapsed==false)
-emit('SettingsLayerReady',{component=root}); local settings=views[#views]
-local save,test,forget,key
-for _,c in ipairs(settings.children) do
-  if c.content=='Save' then save=c elseif c.content=='Test connection' then test=c
-  elseif c.content=='Forget key' then forget=c elseif c.placeholder and c.placeholder:find('key') then key=c end
+emit('SettingsLayerReady',{component=root}); local firstHub=views[#views]
+-- The hub page rebuilds itself when a key becomes bound or unbound, so tests always reach its
+-- newest view (and the controls on it) through these.
+local function hubView()
+  for i=#views,1,-1 do for _,c in ipairs(views[i].children) do if c.content=='Open in a bigger window' then return views[i] end end end
 end
-assert(save and test and forget and key)
+local settings=setmetatable({},{__index=function(_,k) return hubView()[k] end})
+local function control(match)
+  local function find() for _,c in ipairs(hubView().children) do if match(c) then return c end end end
+  return setmetatable({},{__index=function(_,k) local c=find(); return c and c[k] end,
+    __newindex=function(_,k,v) find()[k]=v end})
+end
+local save=control(function(c) return c.content=='Save & connect' end)
+local test=control(function(c) return c.content=='Test connection' end)
+local forget=control(function(c) return c.content=='Forget key' end)
+local key=control(function(c) return c.placeholder and c.placeholder:find('key') end)
+assert(hubView()==firstHub and save.action and test.action and forget.action and key.placeholder)
 for _,c in ipairs(settings.children) do if c.content=='home' then c.action() end end; assert(values.server=='home')
 for _,c in ipairs(settings.children) do if c.content=='scratch' then c.action() end end; assert(values.server=='scratch')save.action(); assert(values.personalKey==nil) -- an empty paste never clears a saved key
 key.content='synthetic'; save.action(); assert(values.personalKey=='synthetic'); assert(key.content=='')
@@ -213,7 +223,9 @@ assert(codeField.content=='CP1.bnldtmho1.-.-.-.-.-')
 local function checkbox(name)
   for _,g in ipairs(settings.groups) do for _,c in ipairs(g.choices) do if c.value==name then return g end end end
 end
-test.action(); req=requests[#requests]; assert(req.path=='/api/plugin/v1/status' and not req.cancelled)
+-- Test connection reports the state it already knows instead of asking again.
+local before=#requests; test.action(); assert(#requests==before and said('Connected to picker'))
+click('Sync now'); emit('ServerLogic'); req=requests[#requests]; assert(req.path=='/api/plugin/v1/report' and not req.cancelled)
 local sentBefore=#requests
 for _,name in ipairs({'warnLocked','warnRoll','showPartner'}) do
   checkbox(name).options.onChange(nil,nil,name,false); assert(values[name]==false)
@@ -255,8 +267,16 @@ checkbox('showPanel').options.onChange(nil,nil,'showPanel',true); emit('Logic');
 -- A smaller client window moves the panel back on screen in place, without rebuilding it.
 local old=panelWindow(); old.root:SetPos(1200,700); root=component(nil,{width=800,height=600}); emit('WindowSizeChanged')
 assert(not old.destroyed and panelWindow()==old and old.root.x==800-old.root.width and values.panelX==old.root.x)
-emit('GameStateChanged',{newState=37}); assert(panelWindow().destroyed)
-emit('GameStateChanged',{newState=30}); assert(not panelWindow().destroyed)
+-- A world hop or loading screen pauses: the panel stays and says why; GAME carries on.
+local function shows(window,text) for _,c in ipairs(window.children) do if (c.content or ''):find(text,1,true) then return true end end end
+local hopPanel=panelWindow()
+emit('GameStateChanged',{newState=37}); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+assert(panelWindow()==hopPanel and not hopPanel.destroyed and shows(hopPanel,'Reconnecting…'))
+emit('GameStateChanged',{newState=40}); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); assert(shows(hopPanel,'Loading…'))
+emit('GameStateChanged',{newState=30}); assert(panelWindow()==hopPanel and not hopPanel.destroyed)
+-- The lobby (or login screen) ends the session: the panel goes and comes back with the game.
+emit('GameStateChanged',{newState=20}); assert(hopPanel.destroyed)
+emit('GameStateChanged',{newState=30}); assert(panelWindow()~=hopPanel and not panelWindow().destroyed)
 -- Edge resize: the panel rebuilds at a size that has held for a second, and keeps it.
 local panelModule=require('panel')
 local pw=panelWindow(); assert(pw.options.resizable and pw.options.width==panelModule.WIDTH and pw.options.height==panelModule.HEIGHT)
@@ -390,7 +410,8 @@ local count=#requests; emit('Draw',{timeDeltaSecs=20}); emit('ServerLogic')
 assert(#requests==count or last().path=='/api/plugin/v1/report','a refused task list waits five minutes')
 -- Another character on this PC: everything pauses until the key is moved on purpose.
 -- Draw only counts deltas under 60 s, so time moves in 10 s steps.
-local function advance(seconds) for _=1,math.ceil(seconds/10) do emit('Draw',{timeDeltaSecs=10}); emit('ServerLogic') end end
+-- Logic runs too, as in the client: it is where a request that never answers times out.
+local function advance(seconds) for _=1,math.ceil(seconds/10) do emit('Draw',{timeDeltaSecs=10}); emit('ServerLogic'); emit('Logic') end end
 local function quiet(seconds,why) local n=#requests; advance(seconds); assert(#requests==n,why) end
 local function sends(why) local n=#requests; advance(70)
   for _=1,3 do local r=last(); r.callback({responseCode=200,data='{"state":"locked","chunkId":"13613"}'}); advance(10) end
@@ -413,18 +434,26 @@ assert(panelWindow().children[1].content=='Chunk 13613',panelWindow().children[1
 local before=#requests; test.action(); assert(#requests==before)
 who=''; quiet(70,'an empty name waits'); emit('Logic'); assert(panelWindow().children[3].content:find('Waiting for your character'))
 who,valid='Alpha',false; quiet(70,'an invalid entity waits'); valid=true
-who=nil; click('Use key on this character'); assert(values.keyOwner=='Alpha') -- no name yet: unchanged
+-- Another character's key is never moved over: Settings offers no rebind for a bound key, and
+-- Bravo gets going by saving a key of its own.
+local function hasButton(label) for _,c in ipairs(settings.children) do if c.content==label and c.action then return true end end end
+assert(not hasButton('Use key on this character'),'a bound key has no rebind button')
+who='Bravo'; emit('ServerLogic'); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+assert(panelWindow().children[3].content:find("own key"),panelWindow().children[3].content)
+who=nil; key.content='synthetic'; save.action(); assert(values.keyOwner=='Alpha') -- no name yet: unchanged
 quiet(70,'still paused')
-who='Bravo'; click('Use key on this character'); assert(values.keyOwner=='Bravo')
-sends('reports resume after re-binding')
+who='Bravo'; key.content='synthetic'; save.action(); assert(values.keyOwner=='Bravo')
+sends("reports resume with Bravo's own key")
 -- Storage that can't be read or written never lets another character through.
 broken['get:keyOwner']=true; who='Charlie'; quiet(70,'unreadable owner pauses'); assert(values.keyOwner=='Bravo')
 broken['get:keyOwner']=nil; quiet(70,"still Bravo's key")
 -- An unbound key never auto-binds; it stays paused until explicitly bound in Settings.
 values.keyOwner=nil; quiet(70,'an unbound key stays paused without auto-binding')
 assert(values.keyOwner==nil)
+emit('Logic'); assert(hasButton('Use key on this character'),'an unbound key offers the bind button')
 click('Use key on this character'); assert(values.keyOwner=='Charlie' and settingsLine('Key now used on Charlie'))
 sends('reports resume after explicit bind')
+emit('Logic'); assert(not hasButton('Use key on this character'),'the button goes once the key is bound')
 -- A beta setting that can't be read pauses reports instead of sending them as live.
 broken['get:beta']=true; quiet(70,'an unreadable beta setting pauses reports')
 broken['get:beta']=nil; sends('reports resume once the beta setting reads')
@@ -453,10 +482,11 @@ sends('a repeated Save works')
 who='Charlie'; broken['set:keyOwner']=nth(2); key.content='third'; save.action(); broken['set:keyOwner']=nil
 assert(values.personalKey=='third' and values.keyOwner~='Charlie' and settingsLine('not tied to this character'))
 quiet(70,'the new key waits'); who='Delta'; quiet(70,'and the old owner never sends it')
-click('Use key on this character'); assert(values.keyOwner~='Delta' and settingsLine('Save the key again first'))
+emit('Logic'); assert(not hasButton('Use key on this character'),'an unfinished Save offers no bind; only Save finishes it')
 -- Nor when the owner can't be read at that moment: it may be an unfinished Save.
-broken['get:keyOwner']=true; click('Use key on this character'); broken['get:keyOwner']=nil
-assert(values.keyOwner==require('identity').PENDING,'rebind over an unreadable owner'); quiet(70,'and nothing is sent once reads recover')
+broken['get:keyOwner']=true; emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); broken['get:keyOwner']=nil
+assert(not hasButton('Use key on this character'))
+assert(values.keyOwner==require('identity').PENDING,'no rebind over an unreadable owner'); quiet(70,'and nothing is sent once reads recover')
 local before=#requests; test.action(); assert(#requests==before)
 who='Charlie'; key.content='third'; save.action(); assert(values.keyOwner=='Charlie')
 sends('the key works once Save finishes')
@@ -578,8 +608,10 @@ assert(b.skills==nil and b.quests==nil and b.diagnostics==nil and b.achievements
 assert(b.items.worn[1][2]==34830 and b.items.backpack[1][2]==857 and #b.items.journal.events==1)
 assert(#withItems(pump(700,itemPicker))==0,'an acknowledged reading is not sent again')
 local deliveredJournal
-for _,journal in ipairs(json.decode(values.itemJournal).journals) do
-  if journal.id==b.items.journal.id then deliveredJournal=journal end
+-- Each character and destination keeps its own journal key (itemJournal.<hash>).
+assert(values.itemJournal==nil,'nothing in the old single-key catalog')
+for k,v in pairs(values) do
+  if k:find('^itemJournal%.%x+$') then local slot=json.decode(v); if slot.id==b.items.journal.id then deliveredJournal=slot end end
 end
 assert(deliveredJournal and #deliveredJournal.events==0,'acknowledged events leave the destination journal')
 invs[94]=container(34828,'Gud raider shield'); emit('InventoryUpdated',{})
@@ -668,7 +700,7 @@ config.Inv,Inventory=nil,nil
 homeButton('Sync now').action(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
 assert(panelWindow().children[3].content=='Syncing…',panelWindow().children[3].content)
 pump(10,function() return {responseCode=503,data='{}'} end)
-emit('Draw',{timeDeltaSecs=0.5}); emit('Logic')
+emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
 assert(panelWindow().children[3].content=="Can't reach the picker; retrying",panelWindow().children[3].content)
 homeButton('Sync now').action(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
 pump(20,function() return {responseCode=401,data='{"message":"no"}'} end)
@@ -704,6 +736,105 @@ os=savedOS
 emit('GameStateChanged',{newState=10}); emit('GameStateChanged',{newState=30}); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
 -- Closing stays closed; logging out and back in keeps it closed.
 tw=tasksWindow(); tw.options.onClose(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); assert(tw.destroyed and values.tasksWindow==false)
+do
+  -- Sync and safety: hops, Test connection, beta read-back, Sync now, the Logic clock and the
+  -- two settings views.
+  local function latest() return requests[#requests] end
+  local function okReply() return {responseCode=200,data='{"state":"locked","chunkId":"13613","player":{"id":"p1","name":"Delta"}}'} end
+  local function answer(r, reply) r.answered=true; r.callback(reply or okReply()) end
+  local function body(r) return r.body and json.decode(r.body) end
+  local function panelLine() return panelWindow().children[3].content end
+  who='Delta'; pump(30,okReply); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+  -- Test connection names the character the picker knows the key by, without asking again.
+  local n=#requests; test.action(); assert(#requests==n and settingsLine('Connected as Delta'),'Test connection names the character')
+  assert(settingsLine('chunkpicker%.ca > More > Game plugin'),'the key hint says where keys come from')
+  -- A world hop drops the request under way and reports nothing until the game is back; the
+  -- game then carries on without starting over.
+  sq.z=46; emit('Draw',{timeDeltaSecs=1.1}); emit('ServerLogic'); emit('Draw',{timeDeltaSecs=1.1}); emit('ServerLogic')
+  local hopReq=latest(); assert(hopReq.path=='/api/plugin/v1/report' and not hopReq.answered and body(hopReq).position.z==46)
+  local hopPanel=panelWindow()
+  emit('GameStateChanged',{newState=37}); assert(hopReq.cancelled,'a hop drops the request under way')
+  n=#requests; for _=1,10 do emit('Draw',{timeDeltaSecs=1}); emit('ServerLogic'); emit('Logic') end
+  assert(#requests==n,'nothing goes out during the hop'); assert(shows(hopPanel,'Reconnecting…'))
+  emit('GameStateChanged',{newState=30}); emit('Draw',{timeDeltaSecs=1.1}); emit('ServerLogic')
+  assert(#requests==n+1 and latest().path=='/api/plugin/v1/report','reports resume without a fresh status request')
+  assert(panelWindow()==hopPanel and not hopPanel.destroyed); answer(latest())
+  -- A loading screen whose GAME event never comes is lifted by ServerLogic once it has lasted.
+  emit('GameStateChanged',{newState=40}); n=#requests
+  for _=1,10 do emit('Draw',{timeDeltaSecs=1}); emit('ServerLogic'); emit('Logic') end
+  assert(#requests==n and shows(hopPanel,'Loading…'),'a loading screen waits')
+  for _=1,10 do emit('Draw',{timeDeltaSecs=1}); emit('ServerLogic'); emit('Logic') end
+  assert(not shows(panelWindow(),'Loading…'),'a missed GAME event lifts the pause in time')
+  -- Another character after a hop starts everything afresh.
+  emit('GameStateChanged',{newState=37}); who='Echo'; emit('GameStateChanged',{newState=30})
+  emit('Draw',{timeDeltaSecs=1.1}); emit('ServerLogic'); emit('Logic')
+  assert(hopPanel.destroyed and panelWindow()~=hopPanel,'another character starts afresh')
+  assert(panelLine():find('another character'),panelLine())
+  who='Delta'; emit('Draw',{timeDeltaSecs=1.1}); emit('ServerLogic'); pump(30,okReply)
+  -- A beta tick that doesn't read back pauses reports, says so, and is written again each second.
+  lost.beta=true; checkbox('beta').options.onChange(nil,nil,'beta',true)
+  assert(settingsLine("Couldn't save that setting"),'a write that did not stick says so')
+  emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); assert(panelLine():find("Couldn't save a setting"),panelLine())
+  quiet(30,'reports pause until the beta setting saves')
+  lost.beta=nil; emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); assert(values.beta==true,'Logic writes it again')
+  sends('reports resume once it saves'); assert(lastWorld().beta==true)
+  -- A beta change drops what was read on the other world: items go again, tagged with it.
+  config.Inv={}; Inventory={Find=function(which) return invs[which] end}; invs[93]=container(857,'Yew shortbow'); invs[94]=nil
+  emit('InventoryUpdated',{}); pump(120,itemPicker)
+  assert(#withItems(pump(120,itemPicker))==0,'held items are not sent again')
+  checkbox('beta').options.onChange(nil,nil,'beta',false); assert(values.beta==false)
+  local again=withItems(pump(60,itemPicker))
+  assert(#again>=1 and again[1].world.beta==false,'a beta change sends items again for the new world')
+  config.Inv,Inventory=nil,nil; invs[93]=nil
+  pump(30,okReply)
+  -- Sync now doesn't wait out the one-second settle after a move.
+  emit('Draw',{timeDeltaSecs=11}); sq.z=45; emit('ServerLogic'); n=#requests
+  homeButton('Sync now').action(); emit('ServerLogic')
+  assert(#requests==n+1 and body(latest()).position.z==45,'Sync now reports the new square at once')
+  -- A reply to a report that left before the press leaves "Syncing…" up; the next one ends it.
+  local early=latest(); assert(not early.answered)
+  emit('Draw',{timeDeltaSecs=11}); homeButton('Sync now').action(); answer(early)
+  emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); assert(panelLine()=='Syncing…',panelLine())
+  pump(30,okReply); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); assert(panelLine()=='',panelLine())
+  -- A client that stops drawing (minimised) keeps time through Logic: a move still reports.
+  sq.z=46; emit('ServerLogic'); n=#requests
+  for _=1,25+60 do emit('Logic') end
+  emit('ServerLogic'); assert(#requests==n+1 and body(latest()).position.z==46,'the Logic clock lets a move settle')
+  answer(latest())
+  -- The shading style is read once and kept until a shade setting changes in Settings.
+  local shade=shapes['chunk-picker-shading-1']; assert(shade and shade.visible)
+  click('Normal'); assert(shade.lineWidth==3)
+  values.shadeWidth='thick'; emit('Draw',{timeDeltaSecs=1.1}); emit('ServerLogic'); assert(shade.lineWidth==3,'a cached style')
+  click('Thick'); assert(shade.lineWidth==6,'a Settings change reads it again')
+  -- The hub page and the window show the same choices, the active one marked.
+  click('Open in a bigger window'); local sw2=settingsWindow()
+  local function lineIn(view,prefix) for _,c in ipairs(view.children) do if (c.content or ''):find(prefix,1,true)==1 then return c.content end end end
+  assert(lineIn(sw2,'Line width:'):find('• Thick',1,true),lineIn(sw2,'Line width:'))
+  click('Thin'); assert(lineIn(sw2,'Line width:'):find('• Thin',1,true) and lineIn(settings,'Line width:'):find('• Thin',1,true))
+  assert(not lineIn(sw2,'Line width:'):find('• Thick',1,true))
+  -- A checkbox changed in the window rebuilds the hub page on the next tick to match.
+  local function box(view,name) for _,g in ipairs(view.groups) do for _,c in ipairs(g.choices) do if c.value==name then return g,c end end end end
+  local oldHub=hubView(); box(sw2,'warnRoll').options.onChange(nil,nil,'warnRoll',false)
+  emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+  local _,roll=box(hubView(),'warnRoll'); assert(hubView()~=oldHub and roll.selected==false,'the hub follows the window')
+  -- And one changed on the hub page rebuilds the window the same way.
+  box(hubView(),'warnRoll').options.onChange(nil,nil,'warnRoll',true)
+  emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+  local _,back=box(settingsWindow(),'warnRoll'); assert(settingsWindow()~=sw2 and sw2.destroyed and back.selected==true)
+  -- Reset look puts every look setting back and both views show it.
+  click('Reset look'); assert((values.shadeWidth or 'normal')=='normal' and settingsLine('Look reset to the defaults'))
+  assert(lineIn(settingsWindow(),'Line width:'):find('• Normal',1,true)); assert(shade.lineWidth==3)
+  -- A smaller client window moves the settings window back on screen in place.
+  sw2=settingsWindow(); sw2.root:SetPos(700,500); root=component(nil,{width=sw2.root.width+200,height=sw2.root.height+200})
+  emit('WindowSizeChanged'); assert(settingsWindow()==sw2 and not sw2.destroyed and sw2.root.x==200 and sw2.root.y==200)
+  assert(values.settingsX==200 and values.settingsY==200)
+  emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); assert(settingsWindow()==sw2,'and it is not rebuilt afterwards')
+  sw2.options.onClose(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+  -- Save & connect says who the picker knows the key by.
+  key.content='fifth'; save.action(); assert(settingsLine('Checking the connection'),'Save & connect checks at once')
+  assert(latest().path=='/api/plugin/v1/status'); answer(latest())
+  assert(settingsLine('Key saved, ends ifth%. Connected as Delta'),'Save & connect names the character')
+end
 -- A Hub build lists one server: no server buttons, and the beta tick starts off.
 Plugin.urls={production={}}; values.server=nil
 emit('SettingsLayerReady',{component=root}); local hub=views[#views]
