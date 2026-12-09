@@ -5,6 +5,8 @@
 local M = {ROWS = 12, REFRESH = 15, MIN_GAP = 3, WIDTH = 360, CHUNK = 100}
 -- Resizable: a taller window shows more rows per page. CHROME is the title bar, buttons and header.
 M.CHROME, M.ROW, M.MIN_W, M.MIN_ROWS, M.MAX_ROWS = 112, 18, 300, 3, 40
+-- Where the window first opens (left, top), and the most "Here" and "Recent done" rows kept.
+M.LEFT, M.TOP, M.HERE_ROWS, M.DONE_ROWS = 40, 300, 50, 20
 -- Rows that fit a window `height` tall.
 function M.rowsFor(height)
   return math.max(M.MIN_ROWS, math.min(M.MAX_ROWS, math.floor((height - M.CHROME) / M.ROW)))
@@ -35,12 +37,12 @@ function M.list(data)
   if type(data) ~= "table" or data.v ~= 1 or type(data.ready) ~= "boolean" then return nil end
   local done = type(data.done) == "table" and data.done or nil
   return {ready = data.ready, stale = data.stale == true, hereKnown = data.hereKnown == true,
-    chunkId = clean(data.chunkId, 12), here = rows(data.here, 50), all = rows(data.all, M.CHUNK),
+    chunkId = clean(data.chunkId, 12), here = rows(data.here, M.HERE_ROWS), all = rows(data.all, M.CHUNK),
     allFrom = math.type(data.allFrom) == "integer" and data.allFrom >= 0 and data.allFrom or nil,
     allHeld = type(data.all) == "table" and math.min(#data.all, M.CHUNK) or 0,
     hereCount = count(data.hereCount), allCount = count(data.allCount),
     done = done and {
-      here = rows(done.here, 20), all = rows(done.all, 20),
+      here = rows(done.here, M.DONE_ROWS), all = rows(done.all, M.DONE_ROWS),
       hereCount = count(done.hereCount), allCount = count(done.allCount),
       hereKnown = done.hereKnown == true,
     } or nil}
@@ -164,8 +166,8 @@ function M.new(store)
       local height = math.max(M.CHROME + M.MIN_ROWS * M.ROW,
         math.min(store:get("tasksH", "Int", M.CHROME + M.ROWS * M.ROW), parent.height))
       self.rows = M.rowsFor(height)
-      local x = math.max(0, math.min(store:get("tasksX", "Int", 40), math.max(0, parent.width - width)))
-      local y = math.max(0, math.min(store:get("tasksY", "Int", 300), math.max(0, parent.height - height)))
+      local x = math.max(0, math.min(store:get("tasksX", "Int", M.LEFT), math.max(0, parent.width - width)))
+      local y = math.max(0, math.min(store:get("tasksY", "Int", M.TOP), math.max(0, parent.height - height)))
       local window = prettyui.Window.new(parent, {title = "Chunk tasks",
         x = x, y = y, width = width, height = height,
         resizable = true, minWidth = M.MIN_W, minHeight = M.CHROME + M.MIN_ROWS * M.ROW,

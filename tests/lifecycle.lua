@@ -90,7 +90,7 @@ HTTPRequest={new=function(_,path)
   requests[#requests+1]=r; return r
 end}
 require('main')
-assert(#logs>20); assert(#windows>=1)
+assert(#logs==0,'a quiet console at start: '..table.concat(logs,' | ')); assert(#windows>=1)
 emit('ServerLogic'); local w=windows[#windows]
 assert(w.children[1].content:find('13613')); assert(w.children[5].content:find('Allow web access'))
 assert(#requests==0)
@@ -185,6 +185,20 @@ assert(codeField.content:find('^CP1%.ckox'),codeField.content) -- thick width fr
 codeField.content='nope'; click('Use look code'); assert(values.shadeColours=='classic')
 codeField.content='CP1.bnldtmho1.-.-.-.-.-'; click('Use look code'); assert(values.shadeColours=='colourblind' and values.shadeWidth=='normal')
 assert(codeField.content=='CP1.bnldtmho1.-.-.-.-.-')
+-- UI-only toggles (banners, partner line) never reconnect: a request in flight stays alive and
+-- nothing is resent. A send switch does reconnect, which cancels it.
+local function checkbox(name)
+  for _,g in ipairs(settings.groups) do for _,c in ipairs(g.choices) do if c.value==name then return g end end end
+end
+test.action(); req=requests[#requests]; assert(req.path=='/api/plugin/v1/status' and not req.cancelled)
+local sentBefore=#requests
+for _,name in ipairs({'warnLocked','warnRoll','showPartner'}) do
+  checkbox(name).options.onChange(nil,nil,name,false); assert(values[name]==false)
+  assert(not req.cancelled,name..' reconnected')
+  checkbox(name).options.onChange(nil,nil,name,true)
+end
+emit('Draw',{timeDeltaSecs=0.1}); emit('Logic'); assert(not req.cancelled and #requests==sentBefore,'no resend for UI-only toggles')
+checkbox('sendSkills').options.onChange(nil,nil,'sendSkills',true); assert(req.cancelled,'a send switch reconnects')
 -- Begin another request before revoking permission, so cancellation is observable.
 test.action(); req=requests[#requests]
 allowed=false; emit('OptionalPermissionChanged',{permissionName='httpAccess',enabled=false}); assert(req.cancelled)
@@ -192,6 +206,10 @@ req.callback({responseCode=200,data='{"state":"unlocked","chunkId":"13613"}'})
 forget.action(); assert(values.personalKey==nil and values.keyOwner==nil); assert(keyStatus()=='Personal key: not saved', keyStatus())
 assert(values.personalKey_home=='homekey') -- Forget leaves the other server's key
 emit('ContentLayerReady',{component=root}); assert(views[#views].children[1].content=='Diagnostics')
+-- The console stays quiet until the player asks: Copy to console prints the diagnostics.
+local logged=#logs
+for _,c in ipairs(views[#views].children) do if c.content=='Copy to console' then c.action() end end
+assert(#logs>logged+20,'Copy to console prints the diagnostic lines')
 local keysLine
 for _,c in ipairs(views[#views].children) do
   local text=c.content or ''; assert(not text:find('homekey') and not text:find('synthetic'),'a key value in diagnostics')

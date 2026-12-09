@@ -7,7 +7,7 @@ M.TILE = 512                 -- fine units per tile
 M.TILES = 64                 -- tiles per map square (chunk)
 M.LIFT = 32                  -- keeps ground lines just above the terrain
 M.WALL = 320                 -- height of the translucent wall on a state boundary
-M.DEBUG = false              -- beta debugging: draw through terrain, show a marker, report coordinates
+M.DEBUG = false              -- beta debugging: draw the lines through terrain (ignoreDepth)
 -- Rank decides which side of an edge colours it. Unlocked and unknown draw nothing.
 local RANK = {locked = 2, available = 1}
 -- Player-chosen looks. Colours are {locked, available}; walls are heights in fine units.
@@ -242,9 +242,15 @@ function M.geometry(rows, height, style)
       -- Curtains close the box only toward chunks with a different (or no) fill, so neighbouring
       -- locked chunks read as one continuous haze. Chunks beyond the nearby block stay open.
       local cx, cz = id // 256, id % 256
-      -- {neighbour id, step x, step z, start x, start z}, in fill-sample units.
-      local sides = {{cz > 0 and id - 1, 1, 0, 0, 0}, {cz < 199 and id + 1, 1, 0, 0, n},
-        {cx > 0 and id - 256, 0, 1, 0, 0}, {cx < 199 and id + 256, 0, 1, n, 0}}
+      -- One curtain per side: {neighbour id, step x, step z, start x, start z}, steps and starts in
+      -- fill-sample units. The neighbour id is false at the map's edge (no square there).
+      -- Ids are x * 256 + z, so id - 1 is the square to the south and id - 256 the one to the west.
+      local sides = {
+        {cz > 0 and id - 1, 1, 0, 0, 0},       -- south: runs along x at the chunk's low z
+        {cz < 199 and id + 1, 1, 0, 0, n},     -- north: along x at the high z
+        {cx > 0 and id - 256, 0, 1, 0, 0},     -- west: runs along z at the chunk's low x
+        {cx < 199 and id + 256, 0, 1, n, 0},   -- east: along z at the high x
+      }
       for _, side in ipairs(sides) do
         local other = side[1] and rows[side[1]]
         if other ~= nil and style.fill[other] ~= rgb then
@@ -288,8 +294,10 @@ function M.geometry(rows, height, style)
     local cx, cz = id // 256, id % 256
     local own = RANK[state] or 0
     local tx, tz = cx * M.TILES, cz * M.TILES
-    -- Each shared edge belongs to the chunk north or east of it; perimeter edges to the inside chunk.
-    -- {start x, start z, dx, dz, neighbour rank, neighbour id}
+    -- Each shared edge belongs to the chunk north or east of it, so this chunk always draws its own
+    -- south and west edges, and its north and east edges only on the outside of the rows (no
+    -- neighbour there will draw them). Rows are
+    -- {start tile x, start tile z, dx, dz, neighbour rank (nil when none), neighbour id}.
     local sides = {
       {tx, tz, 1, 0, cz > 0 and rank(id - 1) or nil, cz > 0 and id - 1},              -- south
       {tx, tz, 0, 1, cx > 0 and rank(id - 256) or nil, cx > 0 and id - 256},          -- west
@@ -363,10 +371,10 @@ function M.new(options)
     return self.shapes[i]
   end
   -- Hides shapes from index `from` on; they are kept for reuse rather than destroyed.
+  -- pairs, not #: a failed creation leaves a gap, and # may stop at it.
   local function hide(from)
-    for i = from, #self.shapes do
-      local shape = self.shapes[i]
-      if shape then pcall(function() shape.visible = false end) end
+    for i, shape in pairs(self.shapes) do
+      if i >= from then pcall(function() shape.visible = false end) end
     end
   end
   function self:clear(state)
@@ -464,7 +472,6 @@ function M.new(options)
   function self:debugLines()
     local lines = {}
     if self.debug then lines[#lines + 1] = "Shading geometry: " .. self.debug end
-    if self.player then lines[#lines + 1] = "Shading " .. self.player end
     if self.shapes[1] then
       pcall(function()
         local shape, at = self.shapes[1], self.shapes[1].translation
@@ -480,7 +487,8 @@ function M.new(options)
   end
   function self:destroy()
     self:clear("stopped")
-    for _, shape in ipairs(self.shapes) do pcall(function() ShapeList.DestroyInstance(shape) end) end
+    -- pairs, not ipairs: a gap in the list must not leave later shapes behind.
+    for _, shape in pairs(self.shapes) do pcall(function() ShapeList.DestroyInstance(shape) end) end
     self.shapes = {}
   end
   return self

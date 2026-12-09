@@ -55,7 +55,7 @@ function M.new(store)
       self.state = "other character"
       return M.MISMATCH
     end
-    if self.state ~= "bound now" then self.state = "this character" end
+    self.state = "this character"
     return nil
   end
   function self:describe() return self.state end

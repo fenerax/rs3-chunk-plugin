@@ -13,6 +13,10 @@ M.PALETTE = {{"Red", 0xFF3B30}, {"Orange", 0xFF9F1C}, {"Amber", 0xFFB020}, {"Yel
 M.TARGETS = {{"lockedBorder", "Locked border"}, {"rollableBorder", "Rollable border"},
   {"lockedFill", "Locked fill"}, {"rollableFill", "Rollable fill"}, {"partner", "Partner's chunks"}}
 function M.hex(rgb) return string.format("#%06X", rgb) end
+-- Shown for a colour that is off (no fill), so its preview line stays readable.
+M.NEUTRAL = 0x808080
+-- 0xRRGGBB -> fully opaque 0xRRGGBBAA, the form PrettyUI's colours and picker take.
+local function opaque(rgb) return rgb * 256 + 0xFF end
 -- Only the last four characters of a saved key are ever shown.
 local function keyLine(key)
   return key ~= "" and ("Personal key: saved, ends " .. key:sub(-4)) or "Personal key: not saved"
@@ -28,6 +32,10 @@ end
 -- The resizable window: smallest size, and the room its title bar and padding take from the tabs.
 -- Edges resize it (confirmed on beta), so there are no size buttons.
 M.MIN_W, M.MIN_H, M.CHROME = 360, 300, 60
+-- The window's size the first time it opens, and the least height the tabs get.
+M.DEFAULT_W, M.DEFAULT_H, M.MIN_TABS_H = 520, 640, 200
+-- On the hub's page, the room above the tabs taken by the "Open in a bigger window" button.
+M.HUB_BUTTON_H = 60
 -- options.windowed: build into our own movable, resizable window on the plugin layer instead of the
 -- hub's settings page, whose size the hub fixes.
 function M.new(store, callbacks, options)
@@ -105,7 +113,7 @@ function M.new(store, callbacks, options)
       pcall(function()
         local rgb = current(target)
         entry.text.content = entry.title .. ": " .. (rgb and M.hex(rgb) or "off")
-        entry.text.rgba = M.readable(rgb or 0x808080) * 256 + 0xFF
+        entry.text.rgba = opaque(M.readable(rgb or M.NEUTRAL))
       end)
     end
   end
@@ -129,7 +137,7 @@ function M.new(store, callbacks, options)
       store:set("shadeRgbFillRollable", "String", M.hex(rgb))
       store:set("shadeFillRollable", "String", "custom")
     end
-    if self.picker then pcall(function() self.picker:SetValue(rgb * 256 + 0xFF, false) end) end
+    if self.picker then pcall(function() self.picker:SetValue(opaque(rgb), false) end) end
     changed("shadeColours")
   end
   -- A labelled row of buttons that stores one String choice.
@@ -334,7 +342,7 @@ function M.new(store, callbacks, options)
           target = entry[1]
           editing.content = "Changing: " .. entry[2]
           if self.picker then
-            pcall(function() self.picker:SetValue((current(target) or 0x808080) * 256 + 0xFF, false) end)
+            pcall(function() self.picker:SetValue(opaque(current(target) or M.NEUTRAL), false) end)
           end
         end, {inline = i % 2 == 0})
       end
@@ -342,14 +350,14 @@ function M.new(store, callbacks, options)
     section("picker", function()
       if not page.AddColourPicker then error("this PrettyUI has no colour picker") end
       -- The picker works in 0xRRGGBBAA; stored colours are 0xRRGGBB.
-      self.picker = page:AddColourPicker({value = (current(target) or 0x808080) * 256 + 0xFF,
+      self.picker = page:AddColourPicker({value = opaque(current(target) or M.NEUTRAL),
         title = "Chunk colour", tooltip = "Open the colour picker",
         onChange = function(_, colour) setColour(target, colour >> 8) end})
     end)
     section("swatches", function()
       for i, swatch in ipairs(M.PALETTE) do
         page:AddSimpleButton(swatch[1], function() setColour(target, swatch[2]) end,
-          {inline = (i - 1) % 4 ~= 0, colour = M.readable(swatch[2]) * 256 + 0xFF,
+          {inline = (i - 1) % 4 ~= 0, colour = opaque(M.readable(swatch[2])),
             tooltip = M.hex(swatch[2])})
       end
     end)
@@ -378,7 +386,7 @@ function M.new(store, callbacks, options)
         end
         for _, entry in ipairs(entries) do store:set(entry[1], entry[2], entry[3]) end
         if self.picker then
-          pcall(function() self.picker:SetValue((current(target) or 0x808080) * 256 + 0xFF, false) end)
+          pcall(function() self.picker:SetValue(opaque(current(target) or M.NEUTRAL), false) end)
         end
         changed("shadeColours")
         self:message("Look code used")
@@ -392,7 +400,7 @@ function M.new(store, callbacks, options)
     section("tabs", function()
       if not view.AddTabs then return end
       local tabs = view:AddTabs({{text = "Connection"}, {text = "Look"}, {text = "Colours"}},
-        {scrollable = true, height = math.max(200, height)})
+        {scrollable = true, height = math.max(M.MIN_TABS_H, height)})
       pages = {tabs:GetPage(1), tabs:GetPage(2), tabs:GetPage(3)}
     end)
     -- No tabs in this PrettyUI: one long page with headings instead.
@@ -414,7 +422,7 @@ function M.new(store, callbacks, options)
       view:AddSimpleButton("Open in a bigger window", function() callbacks.openWindow() end,
         {tooltip = "Movable and resizable; remembers its size"})
     end)
-    fill(view, parent.height - 60)
+    fill(view, parent.height - M.HUB_BUTTON_H)
   end
   function self:open()
     store:set("settingsWindow", "Bool", true)
@@ -429,8 +437,8 @@ function M.new(store, callbacks, options)
     local ok, err = pcall(function()
       local parent = ui.Interfaces:GetComponent(id.Component.TOPLEVEL_V2__PLUGIN_BUILD_LAYER_TOP)
       if not parent then return end
-      local w = math.max(M.MIN_W, math.min(store:get("settingsW", "Int", 520), parent.width))
-      local h = math.max(M.MIN_H, math.min(store:get("settingsH", "Int", 640), parent.height))
+      local w = math.max(M.MIN_W, math.min(store:get("settingsW", "Int", M.DEFAULT_W), parent.width))
+      local h = math.max(M.MIN_H, math.min(store:get("settingsH", "Int", M.DEFAULT_H), parent.height))
       local x = math.max(0, math.min(store:get("settingsX", "Int", math.floor((parent.width - w) / 2)),
         parent.width - w))
       local y = math.max(0, math.min(store:get("settingsY", "Int", math.floor((parent.height - h) / 2)),

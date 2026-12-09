@@ -1,8 +1,15 @@
 -- The small movable panel: the chunk you're in, its state on the picker, counts, partner and
 -- roll lines, and the Tasks and Sync now buttons. It can collapse to just its title bar.
 -- PrettyUI owns native chrome, dragging, flow and bounds. Only the title toggle is placed explicitly.
--- root/closeButton are source-verified PrettyUI fields, not documented API; guard them on beta.
+-- root/closeButton are undocumented PrettyUI fields, confirmed on beta; every use is guarded.
 local M = {}
+-- Most partners and waiting rolls the panel lists (a five-player group has four partners).
+M.MAX_PARTNERS, M.MAX_ROLLS = 4, 2
+-- State line colours, 0xRRGGBBAA.
+M.GREY = 0xA0A0A0FF   -- not connected, checking, or not on the picker's map
+M.GREEN = 0x75D87AFF  -- unlocked
+M.RED = 0xFF7878FF    -- locked
+M.AMBER = 0xE5C66BFF  -- can be picked next
 -- Status text from the picker, minus markup brackets and control characters, cut to `limit`.
 local function clean(text, limit)
   return type(text) == "string" and (text:gsub("[<>%c]", "")):sub(1, limit) or nil
@@ -43,7 +50,7 @@ function M.extra(status, showPartner)
   if type(status) ~= "table" then return "" end
   local lines = {}
   if showPartner and type(status.partners) == "table" then
-    for i = 1, math.min(#status.partners, 4) do
+    for i = 1, math.min(#status.partners, M.MAX_PARTNERS) do
       local partner = status.partners[i]
       local name = type(partner) == "table" and clean(partner.name, 24)
       if name then
@@ -55,7 +62,7 @@ function M.extra(status, showPartner)
   end
   if type(status.pendingRoll) == "table" and #status.pendingRoll > 0 then
     local names = {}
-    for i = 1, math.min(#status.pendingRoll, 2) do
+    for i = 1, math.min(#status.pendingRoll, M.MAX_ROLLS) do
       local row = status.pendingRoll[i]
       local label = type(row) == "table" and (clean(row.chunkName, 24) or clean(row.chunkId, 12)) or "?"
       local note = type(row) == "table" and rollSummaryText(row.summary)
@@ -67,8 +74,14 @@ function M.extra(status, showPartner)
 end
 -- Expanded size: the default, and the smallest that still shows every line and the Tasks button.
 M.WIDTH, M.HEIGHT, M.MIN_W, M.MIN_H = 330, 270, 220, 254
--- changed() runs when the panel's close button turns it off; openTasks and syncNow back its buttons.
-function M.new(store, changed, openTasks, syncNow)
+-- Collapsed, just the title bar: on beta 40 left a sliver under it and 34 clipped the bottom border.
+M.COLLAPSED_H, M.COLLAPSED_MIN_H = 37, 30
+-- Where a panel that was never moved opens, from the top of the screen.
+M.TOP = 40
+-- The collapse toggle in the title bar: square, this far in from the right edge.
+M.TOGGLE, M.TOGGLE_INSET = 24, 32
+-- openTasks and syncNow back the panel's buttons.
+function M.new(store, openTasks, syncNow)
   local self = {store = store, positionSaved = "not moved", collapsed = store:get("collapsed", "Bool", false)}
   function self:savePosition()
     if not self.window then return end
@@ -131,24 +144,20 @@ function M.new(store, changed, openTasks, syncNow)
         self.error = "Waiting for UI"
         return
       end
-      self.parent = parent
       local width = math.max(M.MIN_W, math.min(store:get("panelW", "Int", M.WIDTH), parent.width))
       local savedX = store:get("panelX", "Int", math.floor((parent.width - width) / 2))
-      local savedY = store:get("panelY", "Int", 40)
-      -- Collapsed: just the title bar. On beta 40 left a sliver under it and 34 clipped the bottom border.
-      local height = self.collapsed and 37
+      local savedY = store:get("panelY", "Int", M.TOP)
+      local height = self.collapsed and M.COLLAPSED_H
         or math.max(M.MIN_H, math.min(store:get("panelH", "Int", M.HEIGHT), parent.height))
       -- Keep the panel on screen after the client window shrinks.
       local x = math.max(0, math.min(savedX, math.max(0, parent.width - width)))
       local y = math.max(0, math.min(savedY, math.max(0, parent.height - height)))
       local window = prettyui.Window.new(parent, {title = "Chunk Picker",
         x = x, y = y, width = width, height = height,
-        resizable = not self.collapsed, minWidth = M.MIN_W, minHeight = self.collapsed and 30 or M.MIN_H,
+        resizable = not self.collapsed, minWidth = M.MIN_W, minHeight = self.collapsed and M.COLLAPSED_MIN_H or M.MIN_H,
         scrollable = false,
-        onClose = function()
-          store:set("showPanel", "Bool", false)
-          if changed then changed() end
-        end})
+        -- Closing turns the panel off; Settings turns it back on.
+        onClose = function() store:set("showPanel", "Bool", false) end})
       self.window = window
       self.x = x
       self.y = y
@@ -168,7 +177,7 @@ function M.new(store, changed, openTasks, syncNow)
         self.collapsed = not self.collapsed
         store:set("collapsed", "Bool", self.collapsed)
         self.rebuild = true
-      end, {x = -32, y = 4, xAnchor = 1, width = 24, height = 24,
+      end, {x = -M.TOGGLE_INSET, y = 4, xAnchor = 1, width = M.TOGGLE, height = M.TOGGLE,
         tooltip = self.collapsed and "Expand Chunk Picker" or "Collapse Chunk Picker"})
       if not self.collapsed then
         self.chunk = window:AddText({text = "Waiting for location", height = 22, maxLines = 1})
@@ -206,16 +215,17 @@ function M.new(store, changed, openTasks, syncNow)
     local matching = position and status and tostring(status.chunkId) == chunk
     local state = matching and status.state or "unknown"
     -- A status for the previous chunk means the picker is reachable and this chunk's answer is on its way.
-    local label, colour = status and "Checking..." or "Not connected", 0xA0A0A0FF
+    local label = status and "Checking..." or "Not connected"
+    local colour = M.GREY
     if state == "unlocked" then
       label = "Unlocked"
-      colour = 0x75D87AFF
+      colour = M.GREEN
     elseif state == "locked" then
       label = "Locked — You're in a locked chunk"
-      colour = 0xFF7878FF
+      colour = M.RED
     elseif state == "available" then
       label = "Can be picked next"
-      colour = 0xE5C66BFF
+      colour = M.AMBER
     elseif matching then
       label = "Not on the picker's map"
     end

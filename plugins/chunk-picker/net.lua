@@ -1,12 +1,27 @@
 -- HTTP to the picker: builds report bodies, sends them, and tracks connection state and retries.
--- All wire-format policy lives here. Aligned to the picker's docs/plugin-api.md (move/plugsync, 2026-10-21).
+-- All wire-format policy lives here; routes and limits follow the picker's docs/plugin-api.md.
 local json = require("json")
 local taskList = require("tasks").list
 local M = {
   REPORT = "/api/plugin/v1/report",
   STATUS = "/api/plugin/v1/status",
   TASKS = "/api/plugin/v1/tasks",
+  -- Picker limits: the largest report body, diagnostic lines per report and characters per
+  -- line, and names per quest list.
   MAX_BODY = 16384,
+  MAX_DIAGNOSTIC_LINES = 80,
+  MAX_LINE = 160,
+  MAX_QUESTS = 500,
+  -- Status `nearby` rows read: a 9x9 block of map squares at most.
+  MAX_NEARBY = 81,
+  -- Retry timing, in seconds.
+  MAX_BACKOFF = 300,   -- longest wait after repeated failures
+  SLOW_DOWN = 60,      -- wait after a 429 without a Retry-After header
+  TIMEOUT = 30,        -- a request with no reply by then is cancelled and counts as failed
+  TASKS_RETRY = 30,    -- the task list failed for another reason
+  TASKS_ABSENT = 300,  -- the picker has no task route (401 or 404); ask again rarely
+  CLOCK_RETRY = 60,    -- the picker answered without a Date header
+  HISTORY = 5,         -- recent replies kept for diagnostics
 }
 local months = {Jan = 1, Feb = 2, Mar = 3, Apr = 4, May = 5, Jun = 6,
   Jul = 7, Aug = 8, Sep = 9, Oct = 10, Nov = 11, Dec = 12}
@@ -70,31 +85,34 @@ local function header(request, name)
   return nil
 end
 
--- Builds one report body. Returns the JSON text, the payload table, and a warning when quests
--- had to be held back.
-function M.build(seq, epoch, world, position, skills, quests, diagnostics, achievements, items, bank)
+-- Builds one report body from `report` (world, position, skills, quests, diagnostics,
+-- achievements, items, bank; only position is required). Returns the JSON text, the payload
+-- table, and a warning when something had to be held back.
+function M.build(seq, epoch, report)
+  local position = report.position
   local payload = {v = 1, seq = seq, sentAt = M.iso(epoch),
     position = {x = position.x, z = position.z, floor = position.floor}}
-  if world then payload.world = world end
-  payload.skills = skills
-  payload.quests = quests
-  payload.achievements = achievements
-  payload.items = items
-  payload.bank = bank
-  -- Picker contract: at most 80 single lines of up to 160 characters.
+  if report.world then payload.world = report.world end
+  payload.skills = report.skills
+  payload.quests = report.quests
+  payload.achievements = report.achievements
+  payload.items = report.items
+  payload.bank = report.bank
+  local skills, quests, diagnostics = report.skills, report.quests, report.diagnostics
+  -- Diagnostics: single lines, cut to the picker's line count and length.
   if diagnostics and #diagnostics > 0 then
     local lines = {}
-    for i = 1, math.min(80, #diagnostics) do
-      lines[i] = (tostring(diagnostics[i]):gsub("[%c]", " "):sub(1, 160))
+    for i = 1, math.min(M.MAX_DIAGNOSTIC_LINES, #diagnostics) do
+      lines[i] = (tostring(diagnostics[i]):gsub("[%c]", " "):sub(1, M.MAX_LINE))
     end
     payload.diagnostics = lines
   end
   local warning
   -- Diagnostics are the first thing dropped when a report is too large.
   if payload.diagnostics and #json.encode(payload) > M.MAX_BODY then payload.diagnostics = nil end
-  if quests and (#quests.finished > 500 or #quests.started > 500) then
+  if quests and (#quests.finished > M.MAX_QUESTS or #quests.started > M.MAX_QUESTS) then
     payload.quests = nil
-    warning = "Quest snapshot exceeds 500 names; held locally"
+    warning = "Quest snapshot exceeds " .. M.MAX_QUESTS .. " names; held locally"
   end
   local body = json.encode(payload)
   -- Quest objects replace prior lists; splitting them would silently lose progress.
@@ -127,7 +145,7 @@ local STATES = {unlocked = true, locked = true, available = true, unknown = true
 function M.nearby(rows)
   if type(rows) ~= "table" then return nil end
   local out, count = {}, 0
-  for i = 1, math.min(#rows, 81) do
+  for i = 1, math.min(#rows, M.MAX_NEARBY) do
     local row = rows[i]
     local id = type(row) == "table" and type(row.chunkId) == "string" and #row.chunkId <= 5
       and row.chunkId:match("^%d+$") and math.tointeger(tonumber(row.chunkId))
@@ -140,12 +158,24 @@ function M.nearby(rows)
   return count > 0 and out or nil
 end
 
+-- Wait after `failures` failed attempts in a row: 2, 4, 8 ... seconds, capped at MAX_BACKOFF.
+-- The exponent stops at 9 (512 s), already past the cap, so it never grows without bound.
+local function backoff(failures)
+  return math.min(M.MAX_BACKOFF, 2 ^ math.min(failures, 9))
+end
+
 -- options: sequence (last saved report number), now() (the current plugin clock) and
 -- saveSequence(n) (persists the report number).
 function M.new(options)
   local self = {history = {}, busy = false, failures = 0, nextAt = 0, blocked = false,
     serverConnected = false, message = "Not connected", sequence = options.sequence or 0,
     clockEpoch = nil, generation = 0}
+  local function clock(fallback) return options.now and options.now() or fallback end
+  -- Keeps the newest HISTORY replies for diagnostics, newest first.
+  local function remember(entry)
+    table.insert(self.history, 1, entry)
+    if #self.history > M.HISTORY then table.remove(self.history) end
+  end
   -- Wall-clock seconds: os.time when the client has it, else the picker's Date header plus
   -- the time elapsed since it arrived. nil until one of those is known.
   function self:epoch(now)
@@ -193,6 +223,37 @@ function M.new(options)
     end
     return false
   end
+  -- A reply to GET /tasks. Task lists keep their own retry clock (tasksNextAt) and never change
+  -- the connection state: an older picker without this route answers 401, and that must not
+  -- block reports the way a refused key does. Returns the list, or nil.
+  local function taskReply(response, path, code, decoded, body, current)
+    local list = decoded and code >= 200 and code < 300 and not response.failed and not response.timedOut
+      and taskList(body) or nil
+    -- A path longer than M.TASKS carried ?from=, asking for a later page of "All active".
+    local askedFrom = path ~= M.TASKS
+    if list and self.tasksNoPaging then list.allFrom = nil end
+    if list then
+      self.tasks = list
+      self.tasksMessage = nil
+    elseif askedFrom and code ~= 429 then
+      -- A picker that can't page (or a client that mangles the query): ask again at once for
+      -- the first rows, and never send ?from= again on this connection.
+      self.tasksNoPaging = true
+      self.tasksNextAt = current
+    elseif code == 401 or code == 404 then
+      self.tasksMessage = "this picker has no in-game task list"
+      self.tasksNextAt = current + M.TASKS_ABSENT
+    elseif code == 429 then
+      self.tasksMessage = "picker asked to slow down"
+      self.tasksNextAt = current + (tonumber(header(response, "Retry-After")) or M.SLOW_DOWN)
+    else
+      self.tasksMessage = "task list unavailable, retrying"
+      self.tasksNextAt = current + M.TASKS_RETRY
+    end
+    -- A second's gap before the next request of any kind.
+    self.nextAt = math.max(self.nextAt, current + 1)
+    return list
+  end
   -- One request at a time. Status and report replies update the connection state and back off
   -- on failure; task-list replies keep their own retry clock. `done(ok, status, code)` runs after.
   function self:requestHTTP(now, handle, key, method, body, done, path)
@@ -204,16 +265,15 @@ function M.new(options)
       if generation ~= self.generation or not self.busy then return end
       self.busy = false
       self.request = nil
-      local current = options.now and options.now() or now
+      local current = clock(now)
       local code = tonumber(response.responseCode) or 0
       local info = tostring(response.errorInfo or "")
       -- Never log response bodies, URLs, headers, or credentials. Redact key even if echoed by transport.
       if key ~= "" then info = info:gsub(key:gsub("([^%w])", "%%%1"), "[redacted]") end
       info = info:gsub("gpk_[%w_-]+", "[redacted]"):gsub("https?://[^%s]+", "[URL]")
-        :gsub("[%c]", " "):sub(1, 160)
-      table.insert(self.history, 1, {code = code, timedOut = response.timedOut == true,
+        :gsub("[%c]", " "):sub(1, M.MAX_LINE)
+      remember({code = code, timedOut = response.timedOut == true,
         failed = response.failed == true, errorInfo = info})
-      if #self.history > 5 then table.remove(self.history) end
       if code > 0 then self.serverConnected = true end
       local date = M.dateEpoch(header(response, "Date"))
       if date then
@@ -222,31 +282,7 @@ function M.new(options)
       end
       local ok, status = pcall(json.decode, response.data or "")
       if path and path:sub(1, #M.TASKS) == M.TASKS then
-        -- Task lists have their own retry clock and never change the connection state: an older
-        -- picker without this route answers 401, which must not block reports.
-        local list = ok and code >= 200 and code < 300 and not response.failed and not response.timedOut
-          and taskList(status) or nil
-        -- A picker that can't page (or a client that mangles the query) falls back to the first rows.
-        local askedFrom = path ~= M.TASKS
-        if list and self.tasksNoPaging then list.allFrom = nil end
-        if list then
-          self.tasks = list
-          self.tasksAt = current
-          self.tasksMessage = nil
-        elseif askedFrom and code ~= 429 then
-          self.tasksNoPaging = true
-          self.tasksNextAt = current
-        elseif code == 401 or code == 404 then
-          self.tasksMessage = "this picker has no in-game task list"
-          self.tasksNextAt = current + 300
-        elseif code == 429 then
-          self.tasksMessage = "picker asked to slow down"
-          self.tasksNextAt = current + (tonumber(header(response, "Retry-After")) or 60)
-        else
-          self.tasksMessage = "task list unavailable, retrying"
-          self.tasksNextAt = current + 30
-        end
-        self.nextAt = math.max(self.nextAt, current + 1)
+        local list = taskReply(response, path, code, ok, status, current)
         if done then done(list ~= nil, list, code) end
         return
       end
@@ -265,10 +301,11 @@ function M.new(options)
         self.status = nil
         self.message = "Key not accepted"
       else
-        -- Exponential backoff: 2, 4, 8 ... seconds, capped at five minutes.
         self.failures = self.failures + 1
-        local delay = math.min(300, 2 ^ math.min(self.failures, 9))
-        if code == 429 then delay = math.max(delay, tonumber(header(response, "Retry-After")) or 60) end
+        local delay = backoff(self.failures)
+        if code == 429 then
+          delay = math.max(delay, tonumber(header(response, "Retry-After")) or M.SLOW_DOWN)
+        end
         self.nextAt = current + delay
         self.status = nil
         self.message = code == 429 and "Picker asked to slow down, retrying" or "Picker unreachable, retrying"
@@ -296,26 +333,30 @@ function M.new(options)
     return self:requestHTTP(now, handle, key, "GET", nil, done,
       paged and (M.TASKS .. "?from=" .. from) or M.TASKS)
   end
-  -- Sends one report. Without a clock yet, a status request goes first to read the Date header.
+  -- Sends one report. `report` holds handle and key, plus the fields M.build takes.
+  -- `done(ok, payload, status, code)` runs with the reply.
+  -- Returns "sent" when the report went out, "clock" when only a status request went to read
+  -- the picker's Date header (no clock yet; the report waits for a later tick), or false.
   -- Sequence numbers never go backwards: at least one more than the last, and at least the
   -- current time in milliseconds, so losing the saved number never reuses an old one.
-  function self:report(now, handle, key, world, position, skills, quests, done,
-                       diagnostics, achievements, items, bank)
+  function self:report(now, report, done)
+    local handle, key = report.handle, report.key
     local epoch = self:epoch(now)
     if not epoch then
       self.message = "Checking picker clock"
-      return self:test(now, handle, key, function(ok)
-        if ok and not self:epoch(options.now and options.now() or now) then
+      local started = self:test(now, handle, key, function(ok)
+        if ok and not self:epoch(clock(now)) then
           self.message = "Picker clock unavailable (HTTP Date missing)"
-          self.nextAt = now + 60
+          self.nextAt = now + M.CLOCK_RETRY
         end
       end)
+      return started and "clock" or false
     end
     if not self:ready(now) then return false end
     self.sequence = math.max(self.sequence + 1, math.floor(epoch * 1000))
     if options.saveSequence then options.saveSequence(self.sequence) end
-    local body, payload, warning = M.build(self.sequence, epoch, world, position, skills, quests,
-      diagnostics, achievements, items, bank)
+    local body, payload, warning = M.build(self.sequence, epoch, report)
+    local quests = report.quests
     if warning then self.payloadWarning = warning elseif quests then self.payloadWarning = nil end
     if quests then
       self.heldQuestJSON = not payload.quests and json.encode(quests) or nil
@@ -324,21 +365,21 @@ function M.new(options)
       if done then done(false, payload, nil, 413) end
       return false
     end
-    return self:requestHTTP(now, handle, key, "POST", body, function(ok, status, code)
+    local sent = self:requestHTTP(now, handle, key, "POST", body, function(ok, status, code)
       if done then done(ok, payload, status, code) end
     end)
+    return sent and "sent" or false
   end
   function self:tick(now)
     -- Guard against a transport that never calls its callback; cancellation fences late callbacks.
-    if self.busy and now - self.startedAt > 30 then
+    if self.busy and now - self.startedAt > M.TIMEOUT then
       self:cancel()
       self.failures = self.failures + 1
-      self.nextAt = now + math.min(300, 2 ^ math.min(self.failures, 9))
+      self.nextAt = now + backoff(self.failures)
       self.status = nil
       self.message = "Picker unreachable, retrying"
-      table.insert(self.history, 1,
-        {code = 0, timedOut = true, failed = false, errorInfo = "Local 30 s timeout"})
-      if #self.history > 5 then table.remove(self.history) end
+      remember({code = 0, timedOut = true, failed = false,
+        errorInfo = "Local " .. M.TIMEOUT .. " s timeout"})
     end
   end
   return self

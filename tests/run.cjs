@@ -41,7 +41,7 @@ for (const file of ['core.lua','progress.lua','shading.lua','tasks.lua','achieve
 // Export requests built by the real net module for the isolated HTTP test.
 if(process.argv[2]) {
   const L=state();
-  const script=`local n=require('net'); local j=require('json'); local b=n.build(100,1792411200,{id=1,beta=true},{x=50,z=50,floor=0},{ATTACK={level=12,xp=1584}},{finished=j.array({"Cook's Assistant"}),started=j.array({"The Blood Pact"})}); return j.encode({requests=j.array({{method='POST',path=n.REPORT,body=b},{method='GET',path=n.STATUS},{method='GET',path=n.TASKS}})})`;
+  const script=`local n=require('net'); local j=require('json'); local b=n.build(100,1792411200,{world={id=1,beta=true},position={x=50,z=50,floor=0},skills={ATTACK={level=12,xp=1584}},quests={finished=j.array({"Cook's Assistant"}),started=j.array({"The Blood Pact"})}}); return j.encode({requests=j.array({{method='POST',path=n.REPORT,body=b},{method='GET',path=n.STATUS},{method='GET',path=n.TASKS}})})`;
   if(lauxlib.luaL_dostring(L,to_luastring(script))) throw Error(to_jsstring(lua.lua_tostring(L,-1)));
   fs.writeFileSync(process.argv[2],to_jsstring(lua.lua_tostring(L,-1)));
   lua.lua_close(L); console.log('Exported exact net.lua request fixture');

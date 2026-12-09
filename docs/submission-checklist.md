@@ -76,10 +76,14 @@ the [submission process](https://developer.runescape.com/rs/submission/process.h
       and `home` loopback URLs stay in the repo for beta testing;
       `tools/build-release.mjs` leaves them out of a Hub zip, which lists only
       `production`, and the plugin then connects there by default (2026-10-28).
-- [ ] Readability pass. Split dense one-line statements, comment `json.lua`,
+- [x] Readability pass. Split dense one-line statements, comment `json.lua`,
       `location.lua`, `progress.lua`, `diagnostics.lua` and `sync.lua`, and cut
       anything unused. Reviewers reject code that is "unnecessarily difficult to
-      follow" or "unvetted AI generation".
+      follow" or "unvetted AI generation". Done 2026-12-09: magic numbers named
+      (game state, inventory and item ids come from the API's tables first), the
+      ServerLogic handler split into named steps, `net:report` takes an options
+      table, multi-target statements unpacked, dead code removed, and the console
+      stays quiet at start (Diagnostics has a Copy to console button).
 - [x] `settings.lua` wrapped PrettyUI's internal `Resize._Refresh` for wider grips.
       Removed 2026-10-27; windows use PrettyUI's own resize strips. Wider grips would
       need J3sven to support them. `window.root` is still read for position and size.
