@@ -179,10 +179,13 @@ change and every minute. They go after any achievement part, alone in a report,
 when the reading or the worn journal changed. A container the plugin can't read
 is sent as `null`, never as empty. Items worn while the picker wasn't listening
 wait in local storage until the destination acknowledges delivery. Journals are
-separate for each character, manifest server and key binding, each under its
-own storage key, so two game clients on one PC never rewrite each other's
-journal. The store holds up to eight journals, 32 events each, within 64 KiB.
-Only empty, acknowledged slots are reused; pending journals are never evicted.
+separate for each character, manifest server and key binding, and each plugin
+session writes only its own journal under its own storage key, so two game
+clients on one PC never rewrite or renumber each other's journal. A later
+session sends the journals an earlier one left first, and deletes each once the
+picker holds all of it. The store holds up to eight journals, 32 events each,
+within 64 KiB; a full journal is followed by a new one when there is room. Only
+empty, acknowledged journals are removed; pending journals are never evicted.
 At capacity, a new destination's observations stay in memory only and
 Diagnostics says the journal storage is full. They can be lost on closing the
 plugin. A journal that can't be read, or that a newer plugin wrote, is left as

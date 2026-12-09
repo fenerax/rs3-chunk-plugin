@@ -113,15 +113,30 @@ function M.new(store, callbacks, options)
   -- Rebuild on the next tick: a checkbox (which can't be set in place) or the "Use key on this
   -- character" button changed.
   function self:markStale() self.stale = true end
+  local function text(field)
+    if not field then return nil end
+    local ok, value = pcall(function() return field:GetText() end)
+    return ok and type(value) == "string" and value or nil
+  end
+  -- The look code this instance last put in its field. Anything else there was typed or pasted
+  -- by the player (a partner's code) and is theirs to keep; the generated code is not a draft,
+  -- and follows the settings whenever they change.
+  self.generatedCode = nil
+  local function typedCode()
+    local value = text(self.codeField)
+    if value ~= self.generatedCode then return value end
+  end
+  -- Shows the look code for the settings now, unless the player's own text is in the field
+  -- (`force` replaces that too).
+  local function showCode(force)
+    if not self.codeField or (not force and (typedCode() or "") ~= "") then return end
+    local code = lookcode.encode(get)
+    if pcall(function() self.codeField:SetText(code, false) end) then self.generatedCode = code end
+  end
   -- What the player had typed into the key, colour code and look code fields, so a rebuild (a
   -- resize, a smaller game window, a peer's checkbox) doesn't lose a half-pasted key or code.
   local function drafts()
-    local function text(field)
-      if not field then return nil end
-      local ok, value = pcall(function() return field:GetText() end)
-      return ok and type(value) == "string" and value or nil
-    end
-    return {key = text(self.keyField), hex = text(self.hexField), code = text(self.codeField)}
+    return {key = text(self.keyField), hex = text(self.hexField), code = typedCode()}
   end
   local function restore(saved)
     for name, field in pairs({key = self.keyField, hex = self.hexField, code = self.codeField}) do
@@ -167,7 +182,7 @@ function M.new(store, callbacks, options)
       pcall(function() self.keyStatus.content = keyLine(store:get("personalKey", "String", "")) end)
     end
     if self.serverLabel then pcall(function() self.serverLabel.content = "Server: " .. store:server() end) end
-    if self.codeField then pcall(function() self.codeField:SetText(lookcode.encode(get), false) end) end
+    showCode()
     -- The picker shows the colour of the target being edited, as stored now.
     if self.picker then
       pcall(function() self.picker:SetValue(opaque(current(self.target) or M.NEUTRAL), false) end)
@@ -243,6 +258,8 @@ function M.new(store, callbacks, options)
         self:message("Setting saved")
         if self.peer then self.peer:message("Setting saved") end
       end
+      -- The grid line is part of the look code; the peer's rebuild shows its new one.
+      showCode()
       peers(true)
       callbacks.settingChanged(name, verified, self, selected)
     end})
@@ -485,8 +502,9 @@ function M.new(store, callbacks, options)
     end)
     section("share", function()
       page:AddText("Share your look: copy this code, or paste a partner's code and use it.")
-      self.codeField = page:AddTextField({text = lookcode.encode(get),
-        placeholder = "Look code, starts CP1", maxLength = 80})
+      local code = lookcode.encode(get)
+      self.codeField = page:AddTextField({text = code, placeholder = "Look code, starts CP1", maxLength = 80})
+      self.generatedCode = code
       page:AddSimpleButton("Use look code", function()
         local ok, text = pcall(function() return self.codeField:GetText() end)
         local entries = ok and lookcode.decode(text) or nil
@@ -496,6 +514,8 @@ function M.new(store, callbacks, options)
         end
         local grid = store:get("shadeGrid", "Bool", true)
         for _, entry in ipairs(entries) do store:set(entry[1], entry[2], entry[3]) end
+        -- The pasted code is used: the field shows the settings' own code again.
+        showCode(true)
         if grid ~= store:get("shadeGrid", "Bool", true) then
           self:markStale()
           peers(true)

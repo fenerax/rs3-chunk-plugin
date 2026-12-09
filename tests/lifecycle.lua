@@ -509,11 +509,11 @@ lost.keyOwner=true; who='Delta'; key.content='fifth'; save.action(); lost.keyOwn
 assert(values.personalKey=='fourth' and values.keyOwner=='Charlie' and settingsLine("Couldn't save the key"))
 quiet(70,"Delta never gets Charlie's key")
 -- The key's read-back fails (each read is CheckExists then Get; Save's check of the saved keys
--- makes the first read).
-broken['get:personalKey']=nth(3,4); key.content='fifth'; save.action(); broken['get:personalKey']=nil
+-- and its read of the pair being replaced make the first two reads).
+broken['get:personalKey']=nth(5,6); key.content='fifth'; save.action(); broken['get:personalKey']=nil
 assert(values.keyOwner~='Delta' and values.keyOwner~='Charlie' and settingsLine("Couldn't save the key"))
 quiet(70,'a failed key read-back pauses Delta'); who='Charlie'; quiet(70,'and Charlie')
-who='Delta'; broken['get:keyOwner']=nth(5); key.content='fifth'; save.action(); broken['get:keyOwner']=nil
+who='Delta'; broken['get:keyOwner']=nth(7); key.content='fifth'; save.action(); broken['get:keyOwner']=nil
 -- The owner write may have landed; either way the key is only ever pending or Delta's.
 assert(values.personalKey=='fifth' and (values.keyOwner=='Delta' or values.keyOwner==require('identity').PENDING) and settingsLine('not tied'))
 key.content='fifth'; save.action(); assert(values.keyOwner=='Delta'); sends('and Save recovers')
@@ -768,6 +768,13 @@ do
   assert(settingsLine('Checking the connection') and not settingsLine('Connected as Delta'),'a cached status never answers')
   answer(busyReq); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
   assert(settingsLine('Connected as Delta'),'the report reply answers the waiting press')
+  -- A reply that landed in the same clock second, just before the press, never answers it.
+  sq.z=48; emit('Draw',{timeDeltaSecs=1.1}); emit('ServerLogic'); emit('Draw',{timeDeltaSecs=1.1}); emit('ServerLogic')
+  local sameReq=latest(); assert(sameReq.path=='/api/plugin/v1/report' and not sameReq.answered)
+  answer(sameReq); test.action(); emit('ServerLogic')
+  assert(settingsLine('Checking the connection') and not settingsLine('Connected as Delta'),'an earlier reply never answers')
+  pump(10,okReply); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+  assert(settingsLine('Connected as Delta'),'the next reply does')
   sq.z=46
   assert(settingsLine('chunkpicker%.ca > More > Game plugin'),'the key hint says where keys come from')
   -- A world hop drops the request under way and reports nothing until the game is back; the
@@ -891,6 +898,23 @@ do
   assert(#backItems>=1 and backItems[1].world.beta==true,'items go again, for beta')
   assert(#backAchievements>=1 and backAchievements[1].world.beta==true,'achievements go again, for beta')
   for _,b in ipairs(back) do assert(b.world.beta==true,'nothing went out as live after the hop') end
+  -- A beta setting unreadable at login and read during a hop: what was read meanwhile belongs to
+  -- no known world, so on the first tick back every reading is taken again, as for a change.
+  local function journalled(world)
+    for k,v in pairs(values) do if k:find('^itemJournal%.%x+$') then
+      for _,e in ipairs(json.decode(v).events) do if e[2]==34999 and e[4]==world then return true end end
+    end end
+    return false
+  end
+  invs[94]=container(34999,'Synthetic hood'); broken['get:beta']=true
+  emit('GameStateChanged',{newState=10}); emit('GameStateChanged',{newState=30}); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+  assert(journalled('unknown') and not journalled('beta'),'read at login for no known world')
+  emit('GameStateChanged',{newState=37}); broken['get:beta']=nil
+  n=#requests; for _=1,3 do emit('Draw',{timeDeltaSecs=1}); emit('ServerLogic'); emit('Logic') end
+  assert(#requests==n and not journalled('beta'),'nothing is read or sent during the hop')
+  emit('GameStateChanged',{newState=30}); emit('Draw',{timeDeltaSecs=1}); emit('ServerLogic')
+  assert(journalled('beta'),'the first tick back reads again for beta')
+  invs[94]=nil
   checkbox('beta').options.onChange(nil,nil,'beta',false); pump(120,both)
   config.Inv,Inventory=nil,nil; invs[93]=nil
   pump(30,okReply)
@@ -919,6 +943,19 @@ do
   assert(fieldIn(fitted,'key').content=='half-pasted' and fieldIn(fitted,'Colour code').content=='#12'
     and fieldIn(fitted,'Look code').content=='CP1.half','the drafts come back')
   fitted.options.onClose(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); root=roomy
+  -- A grid change shows the new look code in both views: the view rebuilt for it never puts the
+  -- old generated code back, but keeps a code the player typed there.
+  click('Open in a bigger window')
+  local oldCode=fieldIn(hubView(),'Look code').content
+  checkbox('shadeGrid').options.onChange(nil,nil,'shadeGrid',false); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+  local newCode=fieldIn(hubView(),'Look code').content
+  assert(newCode~=oldCode,'the hub shows the new code')
+  assert(fieldIn(settingsWindow(),'Look code').content==newCode,'so does the rebuilt window')
+  fieldIn(settingsWindow(),'Look code').content='CP1.partner'
+  checkbox('shadeGrid').options.onChange(nil,nil,'shadeGrid',true); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+  assert(fieldIn(hubView(),'Look code').content==oldCode)
+  assert(fieldIn(settingsWindow(),'Look code').content=='CP1.partner','a typed code stays')
+  settingsWindow().options.onClose(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
   -- Save & connect says who the picker knows the key by.
   key.content='fifth'; save.action(); assert(settingsLine('Checking the connection'),'Save & connect checks at once')
   assert(latest().path=='/api/plugin/v1/status'); answer(latest())

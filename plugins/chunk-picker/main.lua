@@ -235,6 +235,9 @@ end
 -- The world (beta or live) the cached readings belong to. Achievements, items and the bank read
 -- on one world say nothing about the other, so a change drops them and reads again; journal
 -- events keep the world they were seen in. Their snapshot names carry the world too.
+-- Readings taken while the setting couldn't be read belong to "unknown": once it reads beta or
+-- live they are dropped and taken again too, never sent under the world found later. A setting
+-- that becomes unreadable keeps the world already known (nothing is sent meanwhile).
 -- A change made while not in the game (a world hop, a loading screen) waits: the readings can
 -- only be taken again in the game, so the switch happens on the first game tick back, before
 -- anything is sent. Returns true when it switched (and changed() ran).
@@ -245,12 +248,11 @@ local function setEnv(env)
 end
 local function checkEnv()
   local env = worldEnv()
-  if env == "unknown" then return false end
-  if lastEnv == nil or env == lastEnv then
+  if lastEnv == nil then
     lastEnv = env
     setEnv(env)
-    return false
   end
+  if env == lastEnv or env == "unknown" then return false end
   if not playing then return false end
   lastEnv = env
   setEnv(env)
@@ -292,9 +294,10 @@ local function connectedLine()
 end
 local KEY_REFUSED = "Key not accepted; paste a new key and Save"
 -- Test connection presses waiting for an answer from the picker given after the press:
--- {done, at, failures}. One status request answers them all (testInFlight); a report reply that
--- lands after a press answers it too. render() answers them, and starts the request once the
--- connection is free.
+-- {done, at, failures, replies}. One status request answers them all (testInFlight); a report
+-- reply that lands after a press answers it too: net.replies counts replies, so one received
+-- before the press never answers it, even in the same clock second. render() answers them, and
+-- starts the request once the connection is free.
 local pendingTests = {}
 local testInFlight = false
 local function answerTests(reply, which)
@@ -319,8 +322,8 @@ local function answerTest(message)
   if net.blocked then return answerTests(KEY_REFUSED) end
   -- A check dropped by a reconnect (its reply is ignored) is started again below.
   if testInFlight and not net.busy then testInFlight = false end
-  if net.status and net.lastSync then
-    answerTests(connectedLine(), function(waiting) return net.lastSync >= waiting.at end)
+  if net.status then
+    answerTests(connectedLine(), function(waiting) return net.replies > waiting.replies end)
   end
   answerTests("Can't reach the picker; retrying", function(waiting) return net.failures > waiting.failures end)
   answerTests("No answer from the picker yet; try again", function(waiting) return now - waiting.at >= TEST_WAIT end)
@@ -373,7 +376,7 @@ local settingsCallbacks = {
       done(KEY_REFUSED)
       return
     end
-    pendingTests[#pendingTests + 1] = {done = done, at = now, failures = net.failures}
+    pendingTests[#pendingTests + 1] = {done = done, at = now, failures = net.failures, replies = net.replies}
     if testInFlight and net.busy then
       done("Checking the connection…")
       return
@@ -547,7 +550,7 @@ local function enterGame()
   paused, pausedAt = nil, nil
   sessionCharacter = require("identity").current()
   local env = worldEnv()
-  lastEnv = env ~= "unknown" and env or nil
+  lastEnv = env
   setEnv(env)
   changed()
   achievements:login(now)

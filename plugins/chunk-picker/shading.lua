@@ -29,9 +29,9 @@ M.FILL_LIFT = 20             -- below the border lines so they stay on top
 -- Builds that still miss terrain are retried at most this many times in a row without any
 -- more of it loading; a new region (WorldCreated) or a new signature starts the count again.
 M.MAX_RETRIES = 6
--- Past the cap, a world update probes up to MISSING_SAMPLES of the tiles that were unloaded (at
--- most every PROBE_GAP seconds); one that now has a height starts the retries again, at most
--- MAX_RENEWALS times for one drawing.
+-- Past the cap, a world update probes the next MISSING_SAMPLES of the tiles that were unloaded
+-- (at most every PROBE_GAP seconds), going round the whole list over successive updates; one
+-- that now has a height starts the retries again, at most MAX_RENEWALS times for one drawing.
 M.MISSING_SAMPLES = 8
 M.PROBE_GAP = 2
 M.MAX_RENEWALS = 10
@@ -151,6 +151,7 @@ function M.geometry(rows, height, style, here)
   end
   -- parts holds index ranges into positions, lines and tris, one per edge or fill; see M.split.
   local out = {positions = {}, rgba = {}, lines = {}, tris = {}, parts = {},
+    -- missingTiles: every distinct unloaded tile, as tileX * 16384 + tileZ.
     edges = 0, walls = 0, fills = 0, missing = 0, missingTiles = {},
     originX = (minX or 0) * M.TILES * M.TILE, originZ = (minZ or 0) * M.TILES * M.TILE}
   if not minX then return out end
@@ -162,10 +163,8 @@ function M.geometry(rows, height, style, here)
     if h == nil then
       h = height(tx, tz) or false
       cache[key] = h
-      -- A few of the unloaded tiles, to probe later (see MISSING_SAMPLES).
-      if not h and #out.missingTiles < M.MISSING_SAMPLES then
-        out.missingTiles[#out.missingTiles + 1] = {tx, tz}
-      end
+      -- Unloaded tiles, to probe later (see MISSING_SAMPLES).
+      if not h then out.missingTiles[#out.missingTiles + 1] = key end
     end
     return h or nil
   end
@@ -417,11 +416,16 @@ function M.new(options)
       return h
     end
   end
-  -- Whether any sampled tile that was unloaded at the last build has a height now.
+  -- Whether any of the next MISSING_SAMPLES tiles that were unloaded at the last build has a
+  -- height now. A cursor carries on from there next time, so every one is probed in turn.
   local function loadedSince()
+    local tiles = self.missingTiles or {}
     local height = heightOn(self.floor)
-    for _, tile in ipairs(self.missingTiles or {}) do
-      local ok, h = pcall(height, tile[1], tile[2])
+    for _ = 1, math.min(M.MISSING_SAMPLES, #tiles) do
+      local cursor = (self.probeCursor or 0) % #tiles + 1
+      self.probeCursor = cursor
+      local tile = tiles[cursor]
+      local ok, h = pcall(height, tile // 16384, tile % 16384)
       if ok and h then return true end
     end
     return false
@@ -483,7 +487,7 @@ function M.new(options)
     self.floor = floor
     self.incomplete = geometry.missing > 0
     self.missing = geometry.missing
-    self.missingTiles = geometry.missingTiles
+    self.missingTiles, self.probeCursor = geometry.missingTiles, 0
     self.edges = geometry.edges
     self.walls = geometry.walls
     self.fills = geometry.fills

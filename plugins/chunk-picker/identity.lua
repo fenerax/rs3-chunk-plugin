@@ -2,6 +2,7 @@
 -- character on this device, so without this a second character would report its progress
 -- as the first one's. The name stays in local storage; it is never sent to the picker.
 -- Anything uncertain (no name yet, storage that can't be read or written) pauses sending.
+local sha256 = require("sha256")
 local M = {}
 M.MISMATCH = "Key saved on another character; save this character's own key in Settings"
 M.WAITING = "Waiting for your character name"
@@ -71,6 +72,21 @@ end
 local function named(owner) return type(owner) == "string" and owner ~= "" and owner ~= M.PENDING end
 M.OTHERS = "That key is another character's; paste this character's own key and Save"
 M.UNCHECKED = "Couldn't check the saved keys; try again"
+M.UNSETTLED = "That key's last save didn't finish; save it on the character it was saved on, or Forget it"
+-- Before keyOwner turns PENDING, Save records who owns the key it saves and the key it replaces,
+-- as "<SHA-256 of the key> <owner>" lines (never the key itself), so a Save that stops halfway
+-- still says whose key is stored. A PENDING key it doesn't name is claimable by nobody.
+M.SAVING = "keySaving"
+-- The owner the last unfinished Save recorded for `key` ("" for an unbound one), or nil.
+local function recorded(store, key)
+  local readable, record = store:read(M.SAVING, "String")
+  if not readable or type(record) ~= "string" then return nil end
+  local hash = sha256.hex(key)
+  for line in record:gmatch("[^\n]+") do
+    local found, owner = line:match("^(%x+) ?(.*)$")
+    if found == hash then return owner end
+  end
+end
 -- Whether `key` is already saved (for any server, selected or parked) and tied to a character
 -- other than `name`. Returns nil when it is free to save, else the reason Save refuses. Storage
 -- that can't be read refuses too: it might hold that character's copy.
@@ -89,6 +105,10 @@ function M.claimed(store, key, name)
     if saved == key then
       local readOwner, owner = store:read(pair[2], "String")
       if not readOwner then return M.UNCHECKED end
+      if owner == M.PENDING then
+        owner = recorded(store, key)
+        if owner == nil then return M.UNSETTLED end
+      end
       if named(owner) and owner ~= name then return M.OTHERS end
     end
   end
@@ -101,11 +121,24 @@ function M.save(store, key)
   if not name then return "Log in to the character before saving a key" end
   local refused = M.claimed(store, key, name)
   if refused then return refused end
-  if not wrote(store, "keyOwner", M.PENDING) then return "Couldn't save the key; try again" end
-  if not wrote(store, "personalKey", key) then return "Couldn't save the key; try again" end
+  local failed = "Couldn't save the key; try again"
+  -- The pair being replaced keeps its owner on record through the swap (see SAVING); an old key
+  -- whose owner is itself unsettled stays unclaimable.
+  local readKey, old = store:read("personalKey", "String")
+  local readOwner, oldOwner = store:read("keyOwner", "String")
+  if not readKey or not readOwner then return failed end
+  local record = sha256.hex(key) .. " " .. name
+  if type(old) == "string" and old ~= "" and old ~= key then
+    if oldOwner == M.PENDING then oldOwner = recorded(store, old) else oldOwner = oldOwner or "" end
+    if oldOwner then record = record .. "\n" .. sha256.hex(old) .. " " .. oldOwner end
+  end
+  if not wrote(store, M.SAVING, record) then return failed end
+  if not wrote(store, "keyOwner", M.PENDING) then return failed end
+  if not wrote(store, "personalKey", key) then return failed end
   if not wrote(store, "keyOwner", name) then
     return "Key saved but not tied to this character; Save again"
   end
+  store:delete(M.SAVING)
 end
 -- Ties a saved key that has no owner yet (one saved before keys had owners) to `name`, with
 -- read-back verification. A key bound to another character is never moved: that character's

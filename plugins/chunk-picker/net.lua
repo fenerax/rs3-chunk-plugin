@@ -174,7 +174,9 @@ end
 function M.new(options)
   local self = {history = {}, busy = false, failures = 0, nextAt = 0, blocked = false,
     serverConnected = false, message = "Not connected", sequence = options.sequence or 0,
-    clockEpoch = nil, generation = 0}
+    clockEpoch = nil, generation = 0,
+    -- Status and report replies received so far; only ever goes up, even across reset().
+    replies = 0}
   local function clock(fallback) return options.now and options.now() or fallback end
   -- Keeps the newest HISTORY replies for diagnostics, newest first.
   local function remember(entry)
@@ -300,6 +302,7 @@ function M.new(options)
         self.nextAt = current + 1
         self.status = status
         self.lastSync = current
+        self.replies = self.replies + 1
         self.message = "Connected"
       elseif code == 401 then
         -- A refused key stays blocked until reset() (a new key, server or login).

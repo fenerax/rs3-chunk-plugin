@@ -1,6 +1,7 @@
 -- Each manifest server keeps its own key and owner; switching never hands one to another.
 local values, broken = {}, {}
-local function db(op, k) if broken[op .. ':' .. k] then error('storage unavailable') end end
+-- broken[op..':'..key] makes that call throw; a function decides per call.
+local function db(op, k) local b = broken[op .. ':' .. k]; if b == true or type(b) == 'function' and b() then error('storage unavailable') end end
 PersistentDB = {CheckExists = function(_, k) db('get', k); return values[k] ~= nil end,
   Delete = function(_, k) db('delete', k); values[k] = nil end,
   GetString = function(_, k) db('get', k); return values[k] end,
@@ -179,4 +180,29 @@ who = 'Alpha'; assert(identity.save(store, 'alphakey') == nil and values.keyOwne
 who = 'Bravo'; broken['get:personalKey_scratch'] = true
 assert(identity.save(store, 'newkey') == identity.UNCHECKED and values.personalKey == 'alphakey'); broken['get:personalKey_scratch'] = nil
 Plugin = nil
+
+-- A Save that stops after keyOwner turned PENDING: keySaving still says whose the key being saved
+-- and the key being replaced are, so Save on another character refuses both, and saving again on
+-- the right character finishes it. A PENDING key that record doesn't name is nobody's until Forget.
+for k in pairs(values) do values[k] = nil end
+values.server = 'home'
+who = 'Bravo'; assert(identity.save(store, 'bravokey') == nil and values.keySaving == nil, 'a finished Save leaves no record')
+broken['set:personalKey'] = true
+who = 'Alpha'; assert(identity.save(store, 'alphakey') ~= nil); broken['set:personalKey'] = nil
+assert(values.personalKey == 'bravokey' and values.keyOwner == identity.PENDING)
+assert(not values.keySaving:find('key', 1, true), 'only hashes of the keys are recorded')
+who = 'Charlie'; assert(identity.save(store, 'bravokey') == identity.OTHERS, "Bravo's key stays Bravo's mid-save")
+who = 'Bravo'; assert(identity.save(store, 'bravokey') == nil and values.keyOwner == 'Bravo', 'its owner can save it again')
+local calls = 0
+broken['set:keyOwner'] = function() calls = calls + 1; return calls == 2 end
+who = 'Alpha'; assert(identity.save(store, 'alphakey') ~= nil); broken['set:keyOwner'] = nil
+assert(values.personalKey == 'alphakey' and values.keyOwner == identity.PENDING)
+who = 'Charlie'; assert(identity.save(store, 'alphakey') == identity.OTHERS, "Alpha's unfinished key can't be claimed")
+assert(values.personalKey == 'alphakey' and values.keyOwner == identity.PENDING)
+who = 'Alpha'; assert(identity.save(store, 'alphakey') == nil and values.keyOwner == 'Alpha' and values.keySaving == nil)
+values.keyOwner = identity.PENDING
+who = 'Charlie'; assert(identity.save(store, 'alphakey') == identity.UNSETTLED, 'no record: nobody claims it')
+who = 'Alpha'; assert(identity.save(store, 'alphakey') == identity.UNSETTLED)
+values.keySaving = 'stale'; assert(store:forget() and values.keySaving == nil and values.personalKey == nil, 'Forget clears the record')
+who = 'Charlie'; assert(identity.save(store, 'alphakey') == nil and values.keyOwner == 'Charlie')
 print('server key tests passed')

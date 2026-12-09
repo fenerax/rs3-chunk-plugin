@@ -222,24 +222,32 @@ for i=1,shading.MAX_RETRIES do s:worldChanged(); s:update(gapPos,status,100+3*i)
 eq(inst.sets,sets+shading.MAX_RETRIES); assert(s:describe():find('terrain retries paused'))
 s:worldChanged(); s:update(gapPos,status,200); s:update(gapPos,status,400); eq(inst.sets,sets+shading.MAX_RETRIES)
 -- Past the cap, a world update that loaded one of the tiles missing before starts the retries
--- again; without a world update nothing is probed.
-local probe=s.missingTiles[1]; assert(probe and #s.missingTiles<=shading.MISSING_SAMPLES,'missing tiles sampled')
+-- again; without a world update nothing is probed. Each update probes the next MISSING_SAMPLES
+-- tiles, going round all of them, so the last one in the list is reached too.
+local tiles=s.missingTiles; assert(#tiles>2*shading.MISSING_SAMPLES,'every missing tile is kept')
+local probe=tiles[#tiles]; local px,pz=probe//16384,probe%16384
 local gappy=World.GetGroundHeight
-World.GetGroundHeight=function(level,x,z) if x==probe[1]*512 and z==probe[2]*512 then return 1200,true end return gappy(level,x,z) end
+World.GetGroundHeight=function(level,x,z) if x==px*512 and z==pz*512 then return 1200,true end return gappy(level,x,z) end
 s:update(gapPos,status,401); eq(inst.sets,sets+shading.MAX_RETRIES,'no world update: no probe')
-s:worldChanged(); s:update(gapPos,status,402); eq(inst.sets,sets+shading.MAX_RETRIES+1,'a loaded tile renews the retries')
+-- (The probe at 200 already covered the first tiles.)
+local rounds,t=math.ceil((#tiles-s.probeCursor)/shading.MISSING_SAMPLES),401
+assert(rounds>1)
+for _=1,rounds-1 do
+  t=t+shading.PROBE_GAP; s:worldChanged(); s:update(gapPos,status,t); eq(inst.sets,sets+shading.MAX_RETRIES,'not probed yet')
+end
+t=t+shading.PROBE_GAP; s:worldChanged(); s:update(gapPos,status,t); eq(inst.sets,sets+shading.MAX_RETRIES+1,'a loaded tile renews the retries')
 assert(not s:describe():find('terrain retries paused'),s:describe())
 World.GetGroundHeight=gappy; sets=sets+1
-s:worldChanged(true); s:update(gapPos,status,405); eq(inst.sets,sets+shading.MAX_RETRIES+1) -- a new region retries
+s:worldChanged(true); s:update(gapPos,status,t+3); eq(inst.sets,sets+shading.MAX_RETRIES+1) -- a new region retries
 -- Progress (fewer missing heights) resets the count.
-holes=false; s:worldChanged(); s:update(gapPos,status,408); assert(not s.incomplete)
+holes=false; s:worldChanged(); s:update(gapPos,status,t+6); assert(not s.incomplete)
 eq(inst.sets,sets+shading.MAX_RETRIES+2); eq(s.retries,0)
 -- Walking within ground fills never rebuilds; with haze the chunk underfoot is part of the build.
 local walkSets=inst.sets
-chosen.shadeFillStyle='ground'; s:update(gapPos,status,409); eq(inst.sets,walkSets+1)
-s:update({x=53,z=46,floor=0},status,410); eq(inst.sets,walkSets+1)
-chosen.shadeFillStyle=nil; s:update(gapPos,status,411); eq(inst.sets,walkSets+2)
-s:update({x=53,z=46,floor=0,chunk=NARDAH+1},status,412); eq(inst.sets,walkSets+3)
+chosen.shadeFillStyle='ground'; s:update(gapPos,status,t+7); eq(inst.sets,walkSets+1)
+s:update({x=53,z=46,floor=0},status,t+8); eq(inst.sets,walkSets+1)
+chosen.shadeFillStyle=nil; s:update(gapPos,status,t+9); eq(inst.sets,walkSets+2)
+s:update({x=53,z=46,floor=0,chunk=NARDAH+1},status,t+10); eq(inst.sets,walkSets+3)
 World.GetGroundHeight=function(level) return level==1 and 900 or 1200,true end
 enabled=false; s:update(pos,status,37); eq(inst.visible,false); assert(s:describe():find('^off'))
 enabled=true; s:update(pos,status,38); assert(inst.visible)

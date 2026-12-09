@@ -4,7 +4,7 @@
 local M = {}
 -- Every key the plugin stores, listed in diagnostics as set or not set (never the value).
 M.keys = {
-  "server", "personalKey", "keyOwner",
+  "server", "personalKey", "keyOwner", "keySaving",
   "sendSkills", "sendQuests", "sendAchievements", "sendItems",
   "showPanel", "showPartner", "warnLocked", "warnRoll",
   "shadeChunks", "shadeColours", "shadeWidth", "shadeWalls", "shadeGrid",
@@ -47,11 +47,14 @@ function M.new(db)
   end
   -- The owner goes only once the key is confirmed gone, so a failed delete can't leave an
   -- unbound key behind for the next character to pick up. Names default to the selected
-  -- server's pair; identity.parked names another server's.
+  -- server's pair, with the owner record of an unfinished Save (identity.SAVING);
+  -- identity.parked names another server's.
   function self:forget(keyName, ownerName)
+    local selected = keyName == nil
     keyName, ownerName = keyName or "personalKey", ownerName or "keyOwner"
     if not self:delete(keyName) then return false end
     pcall(function() self.db:Delete(ownerName) end)
+    if selected then pcall(function() self.db:Delete("keySaving") end) end
     return true
   end
   -- The chosen server, a name from plugin.json's urls. Before any choice it is scratch,
