@@ -248,6 +248,10 @@ function M.new(store, callbacks, options)
       page:AddSimpleButton("Test connection", function()
         callbacks.test(function(message) self:message(message) end)
       end, {inline = true})
+      -- Moved here from the panel so the HUD stays two buttons; the Home page has it too.
+      page:AddSimpleButton("Sync now", function()
+        self:message(callbacks.syncNow and callbacks.syncNow() or "Sync unavailable")
+      end, {inline = true, tooltip = "Send your location, progress and items to the picker now"})
       page:AddSimpleButton("Forget key", function()
         -- Only this server's key; a parked copy of it would come back on the next switch.
         local forgotten = store:forget()
@@ -256,7 +260,7 @@ function M.new(store, callbacks, options)
         callbacks.connectionChanged()
         self:message(forgotten and "Key forgotten" or "Couldn't remove the key; try again")
         if forgotten and self.keyStatus then self.keyStatus.content = keyLine("") end
-      end, {inline = true})
+      end)
       -- Moves the local binding only; a picker-side name change requires a new key.
       page:AddSimpleButton("Use key on this character", function()
         local name = identity.current()
@@ -277,7 +281,7 @@ function M.new(store, callbacks, options)
         local saved = identity.bind(store, name)
         callbacks.connectionChanged()
         self:message(saved and ("Key now used on " .. name) or "Couldn't save that; try again")
-      end)
+      end, {inline = true})
       self.result = page:AddText({text = "Save your key, then test the connection.",
         height = 48, maxLines = 2})
       page:AddText("A RuneScape-name change in the picker can revoke your key. Create a new key and pair again, even after Undo.")
@@ -301,9 +305,9 @@ function M.new(store, callbacks, options)
       checkboxes(page, {
         {"shadeChunks", "Show chunk borders and fills"},
         {"shadeGrid", "Lines between locked chunks"},
-        {"warnLocked", "Warn when I walk into a locked chunk"},
+        {"warnLocked", "Warn when I step from an unlocked chunk into a locked one"},
         {"warnRoll", "Tell me when a roll is waiting"},
-        {"showPartner", "Show my group on the panel"},
+        {"showPartner", "Show partners on the panel"},
       }, true)
       choiceRow(page, "shadeWidth", "Line width", "normal",
         {{"thin", "Thin"}, {"normal", "Normal"}, {"thick", "Thick"}})
@@ -318,7 +322,7 @@ function M.new(store, callbacks, options)
         {{"haze", "Haze box"}, {"ground", "Ground only"}})
       choiceRow(page, "shadeFillStrength", "Fill strength", "strong",
         {{"light", "Light"}, {"medium", "Medium"}, {"strong", "Strong"}, {"solid", "Solid"}})
-      choiceRow(page, "shadePartner", "Chunks only your group unlocked", "outline",
+      choiceRow(page, "shadePartner", "Chunks only a partner unlocked", "outline",
         {{"outline", "Outline"}, {"tint", "Light tint"}, {"off", "Off"}})
       page:AddText("Pick exact colours on the Colours tab.")
     end)

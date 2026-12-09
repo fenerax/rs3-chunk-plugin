@@ -1,8 +1,10 @@
 -- Chunk Picker companion. Own-player observations only; never executes game commands.
 -- Wires the modules to client events: reads on ServerLogic, sends reports through net.lua,
--- and keeps the panel, windows and chunk shading up to date.
+-- and keeps the panel, Home page, windows and chunk shading up to date.
 local store = require("store").new(PersistentDB)
+local storeGet = function(...) return store:get(...) end
 local location = require("location")
+local access = require("access")
 local progressModule = require("progress")
 local progress = progressModule.new()
 local achievements = require("achievements").new()
@@ -18,7 +20,13 @@ local warning = require("warning").new(store)
 local identity = require("identity").new(store)
 local netModule = require("net")
 local tasksModule = require("tasks")
-local tasksWindow = tasksModule.new(store)
+-- Windows and pages, created below once the callbacks they need exist.
+local panel, settings, settingsWindow, diagnostics, home
+-- A window that was never moved opens beside the panel.
+local tasksWindow = tasksModule.new(store, {anchor = function() return panel:geometry() end})
+-- Chunk names seen in any status or task reply this session, so a chunk crossed into by
+-- `nearby` alone is still shown by name.
+local chunkNames = access.names()
 -- Timing, in seconds.
 local SYNC_NOW_GAP = 10       -- Sync now presses count this far apart (inside the picker's rate limit)
 local DIAGNOSTICS_EVERY = 60  -- diagnostics ride along with an ordinary report at most this often
@@ -52,7 +60,6 @@ local net = netModule.new({
   now = function() return now end,
   saveSequence = function(n) store:set("sequence", "Int", n) end,
 })
-local panel, settings, settingsWindow, diagnostics
 
 -- Event handlers run inside pcall, and each failing one is logged once rather than every tick.
 local function guard(name, fn)
@@ -142,8 +149,10 @@ end
 local lastDiagnostics = nil  -- when diagnostics last reached the picker
 local syncNowAt = -1000      -- the last Sync now press that counted
 local syncing = false        -- a Sync now is in progress until the next ordinary report lands
+-- Returns a short line for whoever pressed it (Settings shows it; Home shows "Syncing…").
 local function syncNow()
-  if not playing or now - syncNowAt < SYNC_NOW_GAP then return end
+  if not playing then return "Log in to sync" end
+  if now - syncNowAt < SYNC_NOW_GAP then return "Already syncing; try again in a few seconds" end
   syncNowAt = now
   syncing = true
   progress:reset()
@@ -154,11 +163,16 @@ local function syncNow()
   bank:clearRefusal()
   sync:force()
   lastDiagnostics = nil
+  return "Syncing now…"
 end
-panel = require("panel").new(store, function() tasksWindow:open() end, syncNow)
+panel = require("panel").new(store, {
+  openTasks = function() tasksWindow:open() end,
+  openSettings = function() settingsWindow:open() end,
+})
 local settingsCallbacks = {
   connectionChanged = changed,
   openWindow = function() settingsWindow:open() end,
+  syncNow = syncNow,
   settingChanged = function(name)
     if name == "showPanel" then
       panel:build()
@@ -192,8 +206,8 @@ local settingsCallbacks = {
 settings = require("settings").new(store, settingsCallbacks)
 settingsWindow = require("settings").new(store, settingsCallbacks, {windowed = true})
 
--- Shown on the content page, printed to the console by its Copy to console button, and sent to
--- the picker.
+-- Shown on the Diagnostics view of the content page, printed to the console by its Print to
+-- console button, and sent to the picker.
 local function diagnosticLines()
   local lines = {
     "Chunk Picker 1.0.0",
@@ -217,6 +231,7 @@ local function diagnosticLines()
     "Shading: " .. shading:describe(),
     "Tasks window: " .. tasksWindow:describe(),
     "Locked warning: " .. warning:describe(),
+    "Home page: " .. home:describe(),
     "Key character: " .. identity:describe(),
     "Permissions now: http=" .. tostring(permission("httpAccess"))
       .. "; changes=" .. (#permissionEvents == 0 and "none" or table.concat(permissionEvents, ",")),
@@ -254,24 +269,57 @@ local function pickerLines()
   return lines
 end
 diagnostics = require("diagnostics").new(diagnosticLines)
+home = require("home").new({
+  panelShown = function() return store:get("showPanel", "Bool", true) end,
+  togglePanel = function()
+    store:set("showPanel", "Bool", not store:get("showPanel", "Bool", true))
+    panel:build()
+  end,
+  openTasks = function() tasksWindow:open() end,
+  openSettings = function() settingsWindow:open() end,
+  syncNow = syncNow,
+}, diagnostics)
 
--- Redraws the panel, the tasks window and the diagnostics page from the current state.
-local function render()
-  local _, _, message = connection()
-  local status = not message and net.status or nil
-  local text = message or net.message
-  if not message and net.lastSync and net.status then
-    text = "Synced " .. math.floor(now - net.lastSync) .. " s ago"
+-- The connection, in calm words for the panel and Home: `problem` needs the player (or at
+-- least means nothing is reaching the picker), `activity` is passing. Both are nil when all is
+-- well, so a healthy panel says nothing about the connection. HTTP codes and the clock check
+-- stay in Diagnostics. `message` is connection()'s setup reason, if any.
+local function connectionLines(message)
+  if message then return message, nil end
+  if net.payloadWarning then return "Some progress is too large to send; see Diagnostics", nil end
+  if syncing then return nil, "Syncing…" end
+  if net.status or not playing then return nil, nil end
+  if net.blocked then return "Key not accepted; paste a new key in Settings", nil end
+  if net.failures > 0 then
+    return net.message:find("slow down") and "Picker is busy; retrying soon" or "Can't reach the picker; retrying", nil
   end
-  if not message and syncing then text = "Syncing…" end
-  if net.payloadWarning then text = net.payloadWarning end
-  local ok = pcall(function() panel:render(position, reason, status, text) end)
+  if net.message:find("unavailable") then return "Picker reply incomplete; retrying", nil end
+  -- A key is saved and the first answer is on its way.
+  return nil, "Connecting…"
+end
+-- The Tasks window alone: on every render, and straight after a click in it.
+local function renderTasks()
+  local _, _, message = connection()
+  tasksWindow:render(not message and net.tasks or nil, message or net.tasksMessage,
+    position and tostring(position.chunk) or nil)
+end
+-- Redraws the panel, the Tasks window and the Home page from the current state.
+local function render()
+  chunkNames:remember(net.status)
+  chunkNames:remember(net.tasks)
+  local _, _, message = connection()
+  local problem, activity = connectionLines(message)
+  local summary = access.summary({position = position, reason = reason,
+    status = not message and net.status or nil, names = chunkNames,
+    problem = problem, activity = activity,
+    showPartner = store:get("showPartner", "Bool", true), get = storeGet})
+  local ok = pcall(function() panel:render(summary) end)
   if not ok then
     panel:destroy()
     panel:build()
   end
-  tasksWindow:render(not message and net.tasks or nil, message or net.tasksMessage)
-  diagnostics:refresh()
+  renderTasks()
+  home:refresh(summary, now)
 end
 local function enterGame()
   playing = true
@@ -279,10 +327,11 @@ local function enterGame()
   achievements:login(now)
   items:login(now, worldEnv())
   bank:login(now)
-  panel:build()
+  -- The panel may already be up (built at start-up or by a missed login event).
+  if not panel.window then panel:build() end
 end
 subscribe("SettingsLayerReady", function(e) settings:mount(e.component) end)
-subscribe("ContentLayerReady", function(e) diagnostics:mount(e.component) end)
+subscribe("ContentLayerReady", function(e) home:mount(e.component) end)
 subscribe("OptionalPermissionChanged", function(e)
   if #permissionEvents < 8 then
     permissionEvents[#permissionEvents + 1] = tostring(e.permissionName) .. "=" .. tostring(e.enabled)
@@ -319,8 +368,10 @@ end
 subscribe("GameStateChanged", function(e)
   if inGame(e.newState) then enterGame() else leaveGame() end
 end)
+-- Move windows back on screen in place; each rebuilds only if it can't be moved.
 subscribe("WindowSizeChanged", function()
-  panel:build()
+  panel:clamp()
+  tasksWindow:clamp()
   settingsWindow:build()
 end)
 -- Terrain heights may load after the shading was built.
@@ -474,11 +525,10 @@ subscribe("ServerLogic", function()
     maybeFetchTasks(handle, key)
   end
   shading:update(position, net.status, now)
-  local status = net.status
-  -- The locked-chunk banner only trusts a status for the chunk the player is in now.
-  local here = position and status and tostring(status.chunkId) == tostring(position.chunk) and status or nil
-  warning:update(position, here, now)
-  warning:roll(status, now)
+  -- The toast follows the same reading as the panel: this chunk's status, or its `nearby` row.
+  chunkNames:remember(net.status)
+  warning:update(access.resolve(position, net.status, chunkNames), now)
+  warning:roll(net.status, now)
   render()
 end)
 -- Draw supplies a documented elapsed time even when the Lua os library is absent.
@@ -489,7 +539,9 @@ end)
 local lastRender = -1
 subscribe("Logic", function()
   net:tick(now)
-  if panel.rebuild or math.floor(now) ~= lastRender then
+  -- A click in the Tasks window redraws it on the very next client tick.
+  if tasksWindow.dirty then renderTasks() end
+  if panel.rebuild or home.rebuild or math.floor(now) ~= lastRender then
     -- PrettyUI moves root in its own hooks. Persist a changed position about once a second,
     -- not on every client tick of a drag.
     lastRender = math.floor(now)
@@ -512,14 +564,14 @@ function PluginShutdown()
   warning:destroy()
   settings:destroy()
   settingsWindow:destroy()
-  diagnostics:destroy()
+  home:destroy()
   shading:destroy()
 end
 
--- Start-up: build the windows and catch a plugin that loads while already logged in. The
--- console stays quiet; the Diagnostics page's Copy to console button prints the lines on request.
-panel:build()
+-- Start-up: build the windows and catch a plugin that loads while already logged in (which
+-- builds the panel once, in enterGame). The console stays quiet; the Diagnostics view's Print
+-- to console button prints the lines on request.
 settingsWindow:build()
 local ok, available = pcall(Player.IsAvailable)
-if ok and available then enterGame() end
+if ok and available then enterGame() else panel:build() end
 render()

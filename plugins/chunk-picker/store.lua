@@ -10,7 +10,7 @@ M.keys = {
   "shadeChunks", "shadeColours", "shadeWidth", "shadeWalls", "shadeGrid",
   "shadeFillLocked", "shadeFillRollable", "shadeFillStrength", "shadeFillStyle", "shadePartner",
   "shadeRgbPartner", "shadeRgbLocked", "shadeRgbRollable", "shadeRgbFillLocked", "shadeRgbFillRollable",
-  "beta", "collapsed", "panelX", "panelY", "panelW", "panelH",
+  "beta", "collapsed", "panelX", "panelY", "panelW", "panelH", "panelLayout",
   "settingsWindow", "settingsX", "settingsY", "settingsW", "settingsH",
   "tasksWindow", "tasksView", "tasksX", "tasksY", "tasksW", "tasksH",
   "sequence", "itemJournal",

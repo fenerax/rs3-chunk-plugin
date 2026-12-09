@@ -2,6 +2,8 @@
 -- Inside an instance the client's coordinates are instance-local, so they are mapped back to
 -- the real map square or not reported at all.
 local M = {}
+-- The reason shown inside an instance that can't be mapped back to a real map square.
+M.HIDDEN = "Instance (location hidden)"
 local function integer(n, max) return type(n) == "number" and n == math.floor(n) and n >= 0 and n <= max end
 
 -- Coord grid -> {x, z, floor, chunk}, or nil when it isn't a square on the 200x200 world map.
@@ -14,6 +16,8 @@ function M.fromGrid(grid)
 end
 
 -- Returns the position (or nil) and a short reason the panel shows while there is none.
+-- A position mapped back from an instance carries `instance = true`: the chunk is real, but
+-- the ground the player stands on is a copy, so chunk shading stays hidden there.
 -- Any client call that throws counts as "Waiting for location".
 function M.read()
   local ok, value, reason = pcall(function()
@@ -24,10 +28,12 @@ function M.read()
     -- Without a way to tell instances apart, instance-local squares could be reported as real.
     if not World or type(World.IsRegion) ~= "function" then return nil, "Instance check unavailable" end
     if World.IsRegion() then
-      if type(World.GetRegionSourceForCoordGrid) ~= "function" then return nil, "Instance" end
+      if type(World.GetRegionSourceForCoordGrid) ~= "function" then return nil, M.HIDDEN end
       local mapped, source = pcall(World.GetRegionSourceForCoordGrid, grid)
-      if not mapped or not source then return nil, "Instance" end
-      grid = source
+      if not mapped or not source then return nil, M.HIDDEN end
+      local position = M.fromGrid(source)
+      if position then position.instance = true end
+      return position, "Waiting for location"
     end
     return M.fromGrid(grid), "Waiting for location"
   end)

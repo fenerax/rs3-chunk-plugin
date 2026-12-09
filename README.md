@@ -15,19 +15,28 @@ RuneScape is a trademark of Jagex Ltd.
 
 ## What it does
 
-- **Panel:** your chunk ID and name, and whether the picker has it **Unlocked**,
-  **Locked** or **Can be picked next**. It also shows your partner's chunk and a
-  waiting roll when the picker has them. Drag the title bar; **- / +** collapses it.
-  **Sync now** sends a fresh reading straight away instead of waiting for you to
-  move or for the minute timer.
+- **Panel:** a small window in the top-left corner with the chunk you're in and
+  whether the picker has it **Unlocked**, **Locked**, **Locked · rollable next**
+  or **Not on map**. The panel changes as soon as you cross a chunk border,
+  using the picker's answer for the chunks around you. Below that are your
+  unlocked and rollable counts, then a waiting roll, anything the connection
+  needs and your partners' chunks. Drag the title bar; **- / +** collapses it to
+  one line. **Tasks** and **Settings** open from the panel.
+- **Home page:** the plugin's page in the ribbon repeats the panel's reading. It
+  has buttons to show or hide the panel, open Tasks and Settings, **Sync now**
+  (send a fresh reading straight away instead of waiting for you to move or for
+  the minute timer) and **Diagnostics**. **Sync now** is in Settings too.
 - **Chunk shading:** a red line where a locked chunk meets one you can walk in
   (amber for chunks you can pick next), fainter lines on the rest of the chunk
   grid nearby, and a dark haze over locked chunks. Colours, fills and optional
   glow walls are in Settings, and a look can be shared as a short code.
-- **Locked-chunk warning:** a notice when you walk into a locked chunk, and when
-  a roll is waiting.
-- **Chunk tasks window:** **Here** lists the active tasks in your current chunk;
-  **All active** lists the whole list, 12 rows a page.
+- **Toasts:** a short one-line notice at the top of the screen when you step
+  from an unlocked chunk into a locked one, and when a roll is waiting. Logging
+  in, hopping worlds or walking on through locked chunks stays quiet.
+- **Chunk tasks window:** **Here** lists the active tasks in your current chunk,
+  **All** lists every active task, and **Completed** lists the tasks you finished
+  in the last 7 days. Rows start with the level, and **Prev** / **Next** page
+  through long lists.
 - **Progress reports:** skill levels and XP, finished or started quests, and
   completed achievements (Achievement Diaries included), sent to the picker. The
   picker decides what to do with them; the plugin never unlocks a chunk or ticks
@@ -75,7 +84,8 @@ Not available yet: this section applies once Jagex approves the plugin.
    ```
 
    `ppr` may show nothing; run it anyway. Grants may need repeating after the
-   client restarts. **Diagnostics** shows `http=true` once it worked.
+   client restarts. **Diagnostics** (on the plugin's Home page) shows `http=true`
+   once it worked.
 6. In the picker, open **More → Game plugin** and create a plugin key. In the
    game, open **Chunk Picker** in the Plugin Hub's Settings, choose the server
    (**production** is the shared picker at `https://chunkpicker.ca`; **home** is a
