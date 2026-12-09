@@ -1,6 +1,7 @@
 {
   "name": "Chunk Picker",
   "version": "1.0.0",
+  "contactEmailAddress": "chunkpickerplugin@gmail.com",
   "requiredDependencies": { "prettyui": 6398181 },
   "requiredPermissions": [],
   "optionalPermissions": ["httpAccess"],

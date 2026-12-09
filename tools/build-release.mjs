@@ -61,6 +61,10 @@ export function build({ pluginDir = path.join(repo, 'plugins', 'chunk-picker'), 
   if (allowLocal) {
     if (local.length) warnings.push(`Beta build only: loopback server URLs (${local.join(', ')})`);
   } else {
+    const email = typeof manifest.contactEmailAddress === 'string' ? manifest.contactEmailAddress.trim() : '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new Refusal('Hub plugin.json must include a valid contactEmailAddress');
+    }
     const hosted = urls.filter(([name]) => !local.includes(name));
     if (!hosted.length) throw new Refusal(`Only loopback server URLs in plugin.json (${local.join(', ')}); a Hub build needs the hosted picker. --allow-local builds a beta zip anyway`);
     const plain = hosted.filter(([, url]) => !/^https:\/\//i.test(String(url))).map(([name]) => name);

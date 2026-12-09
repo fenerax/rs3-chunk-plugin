@@ -9,7 +9,7 @@ import { build, Refusal } from '../tools/build-release.mjs';
 
 const work = mkdtempSync(path.join(tmpdir(), 'cp-release-'));
 after(() => rmSync(work, { recursive: true, force: true }));
-const hosted = { name: 'Chunk Picker', version: '0.1.0', urls: { home: 'https://picker.example.com' } };
+const hosted = { name: 'Chunk Picker', version: '0.1.0', contactEmailAddress: 'plugin@example.com', urls: { home: 'https://picker.example.com' } };
 let n = 0;
 function plugin(files, manifest = hosted) {
   const dir = path.join(work, `plugin${++n}`);
@@ -88,6 +88,8 @@ test('a Hub build leaves loopback servers out; --allow-local keeps them and warn
   assert.deepEqual(JSON.parse(unzip(hub.zip)['plugin.json']).urls, { production: 'https://picker.example.com' });
   assert.match(hub.warnings[0], /Left loopback servers out of the Hub manifest: scratch/);
   refused({ pluginDir: plugin({}, { ...hosted, urls: { production: 'http://picker.example.com' } }) }, /must use HTTPS: production/);
+  refused({ pluginDir: plugin({}, { ...hosted, contactEmailAddress: '' }) }, /contactEmailAddress/);
+  refused({ pluginDir: plugin({}, { name: 'Chunk Picker', version: '0.1.0', urls: hosted.urls }) }, /contactEmailAddress/);
 });
 
 test('the zip goes outside the repo', () => {

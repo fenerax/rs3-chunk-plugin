@@ -4,10 +4,10 @@ The description to paste into the Plugin Hub listing, following Jagex's example
 description page. The EULA paragraph is copied word for word from Jagex's
 submission process page; don't edit it.
 
-Summary (10 to 250 ASCII characters):
+Summary (10 to 150 ASCII characters; do not repeat the plugin name or start with "This plugin..."):
 
-> Connects RuneScape to Chunk Picker for RS3: shows your chunk and its status,
-> shades locked chunks, lists your chunk tasks and reports progress to your picker.
+> Shows your RS3 chunk and unlock status, shades locked chunks, lists your chunk
+> tasks in game, and syncs progress with your picker.
 
 ---
 
@@ -41,8 +41,9 @@ and its documentation with AI tools.
 
 This Plugin uses software licensed by Jagex to the developer under the terms of
 the Jagex End User Licence Agreement (EULA) found at
-https://legal.jagex.com/docs/terms/eula. The development and any use of the
-Plugin is at all times subject to the Jagex EULA.
+https://legal.jagex.com/docs/terms/eula (and all terms incorporated into it by
+reference). The development and any use of the Plugin is at all times subject to
+the Jagex EULA.
 
 ## Permissions
 

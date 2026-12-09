@@ -1,6 +1,7 @@
 # RS3 Plugin API notes (chunk picker companion)
 
-Digest of the official docs at https://developer.runescape.com/rs/ as read on 2026-10-19.
+Digest of the official docs at https://developer.runescape.com/rs/ as read on 2026-10-19 and
+re-checked on 2026-12-09 (site built 2026-11-25).
 Signatures are copied exactly; everything else is paraphrased. **UNDOCUMENTED** marks things the docs don't
 say, so test those on the beta world first.
 
@@ -20,11 +21,11 @@ Layout: `main.lua` (entry point), `plugin.json` (manifest), `resources/` (PNG/OG
 | `name` | String | display name |
 | `version` | String | digits and dots (mod.io enforces this too) |
 | `contactEmailAddress` | String | legally required; the docs suggest it differ from the mod.io login |
-| `requiredDependencies` / `optionalDependencies` | `[String]` or `{Var -> Plugin}` | other plugins |
+| `requiredDependencies` / `optionalDependencies` | `{ Var -> String or Number }` | dev folder name (`String`) or mod.io numeric Plugin ID (e.g. `"prettyui": 6398181`) |
 | `requiredPermissions` / `optionalPermissions` | `[String]` | `httpAccess`, `chatAccess`, `trackingAccess` |
 | `urls` | `{ VarName -> URL }` | HTTP or HTTPS **base** URLs; the only source of URL handles |
-| `hasSettingsIcon` | Bool | only on the events page; enables `Event.SettingsLayerReady` |
-| `hasRibbonIcon` | Bool | only on the events page; enables `Event.ContentLayerReady` |
+| `hasSettingsIcon` | Bool | enables the Manage-tab settings cog (`Event.SettingsLayerReady`) |
+| `hasRibbonIcon` | Bool | enables the Plugins ribbon button (`Event.ContentLayerReady`); defaults to initials, replaceable with `resources/ribbon.png` (18×18 default, scales up to ~50×50; marked in development as of 2026-11-25) |
 
 Remote manifests may add extra fields prefixed `remote`.
 
@@ -269,11 +270,12 @@ PersistentDB:Delete(key) ; PersistentDB:Clear()
 - Types: `PersistentDBType` is BOOL 0, INT 1, FLOAT 2, STRING 3, STRUCTURED_DATA 4.
   - Use the typed pairs, because untyped `Set` can confuse Int and Float.
   - STRUCTURED_DATA holds Lua tables. Unsupported field types (functions, usertypes) are silently dropped.
-- **Scope:**
-  - Isolated per plugin and stored in a local file.
-  - **Per character, per account or per machine is UNDOCUMENTED.** It is most likely per plugin per install.
-  - Namespace keys by `displayName` or the tracking id if per-character settings are needed, and check by switching
-    characters on beta.
+- **Scope:** (documented as of 2026-11-25)
+  - Isolated per plugin and stored in a local file (`PluginData.db`).
+  - Shared by all game clients of the same type on the device (and therefore all characters played on that device).
+    Not shared between beta and live game clients.
+  - Namespace keys by character name or tracking ID for per-character settings. Note (2026-12-09 blog): running
+    multiple clients simultaneously can overwrite settings.
 - **Durability:** the tutorial saves in `PluginShutdown()`. That covers logout and normal or forced closes, but not
   a client crash. Write settings and position as soon as they change.
 - **Secrets:** encryption at rest is UNDOCUMENTED. Assume the API key sits in plain text on disk.
@@ -307,8 +309,8 @@ https://developer.runescape.com/rs/cheats.html, https://developer.runescape.com/
 ## 9. Guidelines and submission
 
 Sources: https://developer.runescape.com/rs/submission/guidelines.html, https://developer.runescape.com/rs/submission/process.html,
-https://developer.runescape.com/rs/submission/adequacy.html, https://developer.runescape.com/rs/submission/example.html,
-https://developer.runescape.com/rs/requests/index.html
+https://developer.runescape.com/rs/submission/goodpractice.html, https://developer.runescape.com/rs/submission/adequacy.html,
+https://developer.runescape.com/rs/submission/example.html, https://developer.runescape.com/rs/requests/index.html
 
 - **Allowed:** clarity, tracking, planning, logging/history, XP calculators, overlays, summaries of known info.
   **Forbidden:** automation, revealing hidden info, deception, exporting other players' data. Own location, stats
@@ -320,35 +322,46 @@ https://developer.runescape.com/rs/requests/index.html
 - **Data protection** (mod.io description) has three cases:
   1. Local only.
   2. UK or adequate country: endpoints, security measures and a privacy notice (ICO generator suggested).
-  3. Non-adequate country (e.g. USA): case 2 plus private contact details to Jagex via a form.
+  3. Non-adequate country (e.g. USA): case 2 plus private contact details to Jagex via a form (password `RS3API`).
 - **Adequacy (Sept 2026):** full for Andorra, Argentina, Faroe Islands, Gibraltar, Guernsey, Isle of Man, Israel,
   Jersey, New Zealand, South Korea, Switzerland, Uruguay; partial for Canada and Japan; the USA is excluded. A Canada
-  host is case 2; check where a Tailscale Funnel relay terminates.
-- **mod.io listing:** name 1-50 ASCII; summary 10-250 ASCII; 16:9 image at least 512x288; description up to 50k
-  characters with sections Email, EULA statement, Permissions, Data Protection. Tags must include the permission tags.
-- **Upload:** zip with `main.lua` and `plugin.json` at the top level (max 20GB). Tick Windows, Linux, Android, iOS and
-  Source. Version is digits and dots.
+  host is case 2; check where backups or any proxy/relay terminate.
+- **mod.io listing (updated 2026-11-25):** name 1-50 ASCII matching `plugin.json`; summary **10-150 ASCII** (do not
+  repeat the plugin name or start with "This plugin..."); 16:9 **`.png`** image at least 512x288 (scaled to 112x63 in
+  the browser); description up to 50k characters with sections Email, Feedback and collaboration, EULA statement
+  (must include `(and all terms incorporated into it by reference)`), Permissions, Data Protection. Tags must include
+  the permission tags.
+- **Upload:** zip with `main.lua` and `plugin.json` at the top level (max 20GB); include the version in the zip
+  filename. Tick **Windows, Linux, and Mac** (excluding Source); mobile is deferred until desktop stability settles
+  (2026-12-09 blog). Version is digits and dots matching `plugin.json`.
+- **Good practice (`submission/goodpractice.html`):** avoid duplicating existing plugins (collaborate, depend, or
+  clearly differentiate); exclude dev files (`.git`, `.gitignore`, `.luarc.json`, `README.md`); keep release console
+  logging quiet (or toggleable, off by default); use semantic versioning; optional localisation uses per-language
+  files (`en.lua`, `fr.lua`, ...) selected via `game.options.Language.setting`; prefer named `id.*` constants over raw
+  numeric IDs.
 - **Review:** manual code review in a closed environment under a code freeze; outcomes Pass, Minor, Major, Fail.
-  **No turnaround time is stated.** New versions are re-reviewed while the old one stays live. The example page lists
-  "Screenshot"/"File I/O" permissions that don't exist in the API.
+  **No turnaround time is stated.** New versions are re-reviewed while the old one stays live.
+  `submission/example.html` now shows the real `HttpAccess`, `chatAccess`, and `trackingAccess` permissions.
 - **AI policy:** code must be readable and commented; unvetted AI or obfuscated code is rejected. Claude Code or Codex
-  is fine if the author reviews and understands it. Never give Jagex-private material to an AI; the public docs are fine.
-- **Feature requests:** through the API council on Discord (https://dsc.gg/rspp).
+  is fine if the author reviews and understands it. Never give Jagex-private material or another developer's
+  unlicensed plugin/docs to an AI; the public docs are fine.
+- **Feature requests:** remain limited to the API council on Discord (https://dsc.gg/rspp) while the team focuses on
+  stability and performance (2026-12-09 blog).
 
 ## 10. Open questions / not documented
 
-1. Does a localhost/127.0.0.1 `urls` entry work on beta, and does it pass review?
+1. Does a localhost/127.0.0.1 `urls` entry work on beta, and does it pass review? (Works on beta; stripped from Hub zips.)
 2. HTTP limits: timeout, body size, rate, redirects, default headers.
 3. Are any JSON helpers hidden in globals? Which stdlib modules exist (`os`, `io`, `utf8`, `load`)?
 4. How do you enumerate all quests: `pairs(config.Quest)`, a FromID scan, or a quest enum?
-5. Is PersistentDB per character, per account or per machine? Is it encrypted?
+5. Is `PersistentDB` encrypted at rest? (Scope is now documented: per plugin, shared per client type/device, separate beta vs live.)
 6. Can a masked InputField's text be caught in `ONCONTENTCHANGED` before restriction blanks it?
 7. Does `dragConfig` move the real component or a ghost? Which coordinate space do the ONDRAG args use?
 8. Is the bank readable only while it's open? What are the backpack and equipment `config.Inv` names?
-9. Is `SkillType` upper or mixed case (the docs disagree)?
+9. Is `SkillType` upper or mixed case (the docs still disagree)?
 10. Does `TOPLEVEL_V2__PLUGIN_BUILD_LAYER_TOP` survive world hops and interface-mode changes, or must the UI be
     rebuilt on `GameStateChanged`?
 11. Account membership isn't exposed; only `World.IsMembers()` exists.
-12. Mobile: all platforms must be ticked, but `Mouse` is unavailable there. Dragging needs a touch fallback
-    (ONSWIPE*) or a fixed position.
+12. Mobile: deferred while desktop stability is addressed (2026-12-09 blog); `Mouse` is unavailable there, so dragging
+    will eventually need a touch fallback or fixed position.
 13. What is the review turnaround, and are single-developer HTTP backends accepted in practice?
