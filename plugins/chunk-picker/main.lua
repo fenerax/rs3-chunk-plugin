@@ -148,8 +148,13 @@ end
 local function changed()
   net:reset()
   sync:reset()
+  local notify = syncNotify
   syncing = false
   syncNotify = nil
+  if notify then
+    local _, _, msg = connection()
+    if msg then pcall(notify, msg) end
+  end
   -- Resend progress after reconnect/server/world changes; leave its review to the picker.
   if playing then
     progress:reset()
@@ -177,6 +182,7 @@ local function syncNow(notify)
   local _, _, message = connection()
   if message then return message end
   if net.blocked then return "Key not accepted; paste a new key in Settings" end
+  if net.message:find("unavailable") then return "Picker reply incomplete; retrying" end
   if not position then return reason or "Waiting for location" end
   if now - syncNowAt < SYNC_NOW_GAP then return "Already syncing; try again in a few seconds" end
   syncNowAt = now
