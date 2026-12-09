@@ -121,7 +121,9 @@ deleted, is in [PRIVACY.md](PRIVACY.md).
   the picker as well.
 - That storage is shared by every character on the PC, so each server's key
   remembers the character it was saved on. On any other character the plugin stops sending
-  and says so, until you click **Use key on this character** in Settings. The
+  and says so; paste that character's own key and Save. A key already saved for another
+  character is refused, never moved. **Use key on this character** appears only for a
+  key that no character owns yet (one saved before keys remembered their character). The
   character name stays on your PC. A normalized RuneScape-name change in the
   picker revokes existing keys: create a new key and pair again, even after Undo.
 - Pending equipment journals persist on disk and may enter your PC's backups.

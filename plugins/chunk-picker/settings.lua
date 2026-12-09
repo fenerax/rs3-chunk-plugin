@@ -15,6 +15,8 @@ M.TARGETS = {{"lockedBorder", "Locked border"}, {"rollableBorder", "Rollable bor
 function M.hex(rgb) return string.format("#%06X", rgb) end
 -- Shown for a colour that is off (no fill), so its preview line stays readable.
 M.NEUTRAL = 0x808080
+-- The result line after a report switch didn't read back; a later good save replaces it.
+M.UNSAVED = "Couldn't save that setting; reports pause until it saves"
 -- 0xRRGGBB -> fully opaque 0xRRGGBBAA, the form PrettyUI's colours and picker take.
 local function opaque(rgb) return rgb * 256 + 0xFF end
 -- Only the last four characters of a saved key are ever shown.
@@ -93,6 +95,8 @@ function M.new(store, callbacks, options)
     self.previews = {}
     self.picker = nil
     self.codeField = nil
+    self.keyField = nil
+    self.hexField = nil
     self.colourResult = nil
     self.keyStatus = nil
     self.serverLabel = nil
@@ -109,6 +113,24 @@ function M.new(store, callbacks, options)
   -- Rebuild on the next tick: a checkbox (which can't be set in place) or the "Use key on this
   -- character" button changed.
   function self:markStale() self.stale = true end
+  -- What the player had typed into the key, colour code and look code fields, so a rebuild (a
+  -- resize, a smaller game window, a peer's checkbox) doesn't lose a half-pasted key or code.
+  local function drafts()
+    local function text(field)
+      if not field then return nil end
+      local ok, value = pcall(function() return field:GetText() end)
+      return ok and type(value) == "string" and value or nil
+    end
+    return {key = text(self.keyField), hex = text(self.hexField), code = text(self.codeField)}
+  end
+  local function restore(saved)
+    for name, field in pairs({key = self.keyField, hex = self.hexField, code = self.codeField}) do
+      local value = saved[name]
+      if value and value ~= "" then pcall(function() field:SetText(value, false) end) end
+    end
+  end
+  -- The Colours-tab target being edited; kept across rebuilds.
+  self.target = M.TARGETS[1][1]
   -- Whether the saved key is unbound, as the Connection tab was built for.
   self.builtUnbound = nil
   -- Build each section on its own: on beta one failing control used to blank everything below it.
@@ -146,6 +168,10 @@ function M.new(store, callbacks, options)
     end
     if self.serverLabel then pcall(function() self.serverLabel.content = "Server: " .. store:server() end) end
     if self.codeField then pcall(function() self.codeField:SetText(lookcode.encode(get), false) end) end
+    -- The picker shows the colour of the target being edited, as stored now.
+    if self.picker then
+      pcall(function() self.picker:SetValue(opaque(current(self.target) or M.NEUTRAL), false) end)
+    end
     for target, entry in pairs(self.previews) do
       pcall(function()
         local rgb = current(target)
@@ -211,10 +237,20 @@ function M.new(store, callbacks, options)
       -- send switches) and retries it rather than sending under the old value.
       local ok, stored = store:read(name, "Bool")
       local verified = ok and stored == selected
-      if not verified then self:message("Couldn't save that setting; reports pause until it saves") end
+      if not verified then
+        self:message(M.UNSAVED)
+      elseif self.lastMessage == M.UNSAVED or (self.peer and self.peer.lastMessage == M.UNSAVED) then
+        self:message("Setting saved")
+        if self.peer then self.peer:message("Setting saved") end
+      end
       peers(true)
       callbacks.settingChanged(name, verified, self, selected)
     end})
+  end
+  -- main saved a switch on retry: rebuild so the checkbox shows what is stored, and say so.
+  function self:saved()
+    self:markStale()
+    self:message("Setting saved; reports resume")
   end
   -- After a key, server or binding change: both instances show the new key and server, and the
   -- "Use key on this character" button follows whether the key is now unbound.
@@ -245,7 +281,13 @@ function M.new(store, callbacks, options)
       for i, name in ipairs(names) do
         -- Each server has its own saved key; see identity.switch.
         page:AddSimpleButton(name, function()
-          local from = store:server()
+          -- A server choice that can't be read is never guessed: parking under the wrong name
+          -- would hand this key to another server.
+          local from = store:readServer()
+          if not from then
+            self:message("Couldn't read the server setting; try again")
+            return
+          end
           local failed = identity.switch(store, from, name)
           connectionChanged()
           local saved = store:get("personalKey", "String", "")
@@ -270,6 +312,7 @@ function M.new(store, callbacks, options)
       local modes = ui and ui.TextContentVisibilityMode
       if modes and modes.VISIBLE ~= nil then fieldOptions.visibility = modes.VISIBLE end
       key = page:AddTextField(fieldOptions)
+      self.keyField = key
     end)
     section("buttons", function()
       page:AddSimpleButton("Save & connect", function()
@@ -309,8 +352,8 @@ function M.new(store, callbacks, options)
       end, {inline = true, tooltip = "Send your location, progress and items to the picker now"})
       page:AddSimpleButton("Forget key", function()
         -- Only this server's key; a parked copy of it would come back on the next switch.
-        local forgotten = store:forget()
-          and store:forget(identity.parked(store:server()))
+        local server = store:readServer()
+        local forgotten = server and store:forget() and store:forget(identity.parked(server))
         if key then key:SetText("", false) end
         connectionChanged()
         self:message(forgotten and "Key forgotten" or "Couldn't remove the key; try again")
@@ -375,10 +418,8 @@ function M.new(store, callbacks, options)
         for _, entry in ipairs(M.defaultLook()) do
           if not store:set(entry[1], entry[2], entry[3]) then failed = true end
         end
-        if self.picker then
-          pcall(function() self.picker:SetValue(opaque(current(M.TARGETS[1][1]) or M.NEUTRAL), false) end)
-        end
-        -- The grid line is a checkbox, which only a rebuild can show.
+        -- changed() refreshes both views: previews, the look code and the picker's colour for the
+        -- target each is editing. The grid line is a checkbox, which only a rebuild can show.
         if grid ~= store:get("shadeGrid", "Bool", true) then
           self:markStale()
           peers(true)
@@ -389,7 +430,6 @@ function M.new(store, callbacks, options)
     end)
   end
   local function colours(page)
-    local target = M.TARGETS[1][1]
     section("presets", function()
       choiceRow(page, "shadeColours", "Border colours", "classic",
         {{"classic", "Red and amber"}, {"colourblind", "Blue and orange"}, {"subtle", "Subtle"}})
@@ -401,13 +441,17 @@ function M.new(store, callbacks, options)
       end
     end)
     section("target", function()
-      local editing = page:AddText("Changing: " .. M.TARGETS[1][2])
+      local label = M.TARGETS[1][2]
+      for _, entry in ipairs(M.TARGETS) do
+        if entry[1] == self.target then label = entry[2] end
+      end
+      local editing = page:AddText("Changing: " .. label)
       for i, entry in ipairs(M.TARGETS) do
         page:AddSimpleButton(entry[2], function()
-          target = entry[1]
+          self.target = entry[1]
           editing.content = "Changing: " .. entry[2]
           if self.picker then
-            pcall(function() self.picker:SetValue(opaque(current(target) or M.NEUTRAL), false) end)
+            pcall(function() self.picker:SetValue(opaque(current(self.target) or M.NEUTRAL), false) end)
           end
         end, {inline = i % 2 == 0})
       end
@@ -415,23 +459,24 @@ function M.new(store, callbacks, options)
     section("picker", function()
       if not page.AddColourPicker then error("this PrettyUI has no colour picker") end
       -- The picker works in 0xRRGGBBAA; stored colours are 0xRRGGBB.
-      self.picker = page:AddColourPicker({value = opaque(current(target) or M.NEUTRAL),
+      self.picker = page:AddColourPicker({value = opaque(current(self.target) or M.NEUTRAL),
         title = "Chunk colour", tooltip = "Open the colour picker",
-        onChange = function(_, colour) setColour(target, colour >> 8) end})
+        onChange = function(_, colour) setColour(self.target, colour >> 8) end})
     end)
     section("swatches", function()
       for i, swatch in ipairs(M.PALETTE) do
-        page:AddSimpleButton(swatch[1], function() setColour(target, swatch[2]) end,
+        page:AddSimpleButton(swatch[1], function() setColour(self.target, swatch[2]) end,
           {inline = (i - 1) % 4 ~= 0, colour = opaque(M.readable(swatch[2])),
             tooltip = M.hex(swatch[2])})
       end
     end)
     section("hex", function()
       local field = page:AddTextField({text = "", placeholder = "Colour code, e.g. #FF3B30", maxLength = 7})
+      self.hexField = field
       page:AddSimpleButton("Use code", function()
         local rgb = shading.hex(field:GetText())
         if rgb then
-          setColour(target, rgb)
+          setColour(self.target, rgb)
           pcall(function() field:SetText("", false) end)
         else
           self:message("Colour codes look like #FF3B30")
@@ -454,9 +499,6 @@ function M.new(store, callbacks, options)
         if grid ~= store:get("shadeGrid", "Bool", true) then
           self:markStale()
           peers(true)
-        end
-        if self.picker then
-          pcall(function() self.picker:SetValue(opaque(current(target) or M.NEUTRAL), false) end)
         end
         changed("shadeColours")
         self:message("Look code used")
@@ -484,6 +526,7 @@ function M.new(store, callbacks, options)
   end
   -- The hub's own page: its size is fixed by the hub, so offer the window instead of a title.
   function self:mount(parent)
+    local typed = drafts()
     self:destroy()
     self.parent = parent
     self.failures = {}
@@ -494,6 +537,7 @@ function M.new(store, callbacks, options)
         {tooltip = "Movable and resizable; remembers its size"})
     end)
     fill(view, parent.height - M.HUB_BUTTON_H)
+    restore(typed)
   end
   function self:open()
     store:set("settingsWindow", "Bool", true)
@@ -502,6 +546,7 @@ function M.new(store, callbacks, options)
   end
   -- Builds the window when it is marked open, at its saved size and position kept on screen.
   function self:build()
+    local typed = drafts()
     self:destroy()
     self.failures = {}
     if not store:get("settingsWindow", "Bool", false) or self.error then return end
@@ -523,6 +568,7 @@ function M.new(store, callbacks, options)
       self.view = window
       self.built = {x = x, y = y, w = w, h = h}
       fill(window, h - M.CHROME)
+      restore(typed)
     end)
     -- Don't retry a window that failed to build every second; Open tries again.
     if not ok then
@@ -530,12 +576,17 @@ function M.new(store, callbacks, options)
       self.failures[#self.failures + 1] = "window: " .. self.error
     end
   end
-  -- Keeps the window on screen after the game window shrinks, in place: rebuilding it here
-  -- dropped whatever tab and half-typed key the player had.
+  -- Keeps the window on screen after the game window shrinks, in place where it can be moved.
+  -- A window now larger than the layer (or one that can't be moved) is rebuilt at a size that
+  -- fits; whatever the player had typed into its fields comes back.
   function self:clamp()
     if not self.window then return end
     local x, y = require("layout").clamp(self.window)
-    if x and self.built then
+    if not x then
+      self:build()
+      return
+    end
+    if self.built then
       self.built.x, self.built.y = x, y
       store:set("settingsX", "Int", x)
       store:set("settingsY", "Int", y)

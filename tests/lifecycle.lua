@@ -223,8 +223,14 @@ assert(codeField.content=='CP1.bnldtmho1.-.-.-.-.-')
 local function checkbox(name)
   for _,g in ipairs(settings.groups) do for _,c in ipairs(g.choices) do if c.value==name then return g end end end
 end
--- Test connection reports the state it already knows instead of asking again.
-local before=#requests; test.action(); assert(#requests==before and said('Connected to picker'))
+-- Test connection asks the picker afresh: a status from before the press never answers it.
+local before=#requests; test.action()
+assert(#requests==before+1 and requests[#requests].path=='/api/plugin/v1/status' and said('Checking the connection'))
+-- A second press shares the check under way, and its reply answers both.
+test.action(); assert(#requests==before+1,'one check for both presses')
+requests[#requests].callback({responseCode=200,data='{"state":"locked","chunkId":"13613"}'})
+assert(said('Connected to picker'))
+emit('Draw',{timeDeltaSecs=1.1})
 click('Sync now'); emit('ServerLogic'); req=requests[#requests]; assert(req.path=='/api/plugin/v1/report' and not req.cancelled)
 local sentBefore=#requests
 for _,name in ipairs({'warnLocked','warnRoll','showPartner'}) do
@@ -442,7 +448,11 @@ who='Bravo'; emit('ServerLogic'); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'
 assert(panelWindow().children[3].content:find("own key"),panelWindow().children[3].content)
 who=nil; key.content='synthetic'; save.action(); assert(values.keyOwner=='Alpha') -- no name yet: unchanged
 quiet(70,'still paused')
-who='Bravo'; key.content='synthetic'; save.action(); assert(values.keyOwner=='Bravo')
+-- Pasting Alpha's key on Bravo is refused: Save never rebinds a key saved for another character.
+who='Bravo'; key.content='synthetic'; save.action()
+assert(values.personalKey=='synthetic' and values.keyOwner=='Alpha' and settingsLine("another character's"),'pasted key refused')
+quiet(70,"Alpha's key never goes out as Bravo")
+key.content='synthetic-bravo'; save.action(); assert(values.personalKey=='synthetic-bravo' and values.keyOwner=='Bravo')
 sends("reports resume with Bravo's own key")
 -- Storage that can't be read or written never lets another character through.
 broken['get:keyOwner']=true; who='Charlie'; quiet(70,'unreadable owner pauses'); assert(values.keyOwner=='Bravo')
@@ -464,17 +474,17 @@ values.beta=false; sends('an unticked beta setting reports'); assert(lastWorld()
 values.beta=nil
 -- A Forget that can't delete the key keeps its owner, says so, and the key stays bound.
 broken['delete:personalKey']=true; forget.action()
-assert(values.personalKey=='synthetic' and values.keyOwner=='Charlie' and settingsLine("Couldn't remove the key"))
+assert(values.personalKey=='synthetic-bravo' and values.keyOwner=='Charlie' and settingsLine("Couldn't remove the key"))
 broken['delete:personalKey']=nil; who='Delta'; quiet(70,'a key that survived Forget stays with its owner')
 -- A key read that works once and then fails can't skip the owner check.
 for _=1,4 do broken['get:personalKey']=nth(3,4); local n=#requests; test.action(); assert(#requests==n,"flaky key read sent Charlie's key as Delta") end
 broken['get:personalKey']=nil
 -- A Save that stops partway never leaves a key with the wrong character.
 broken['set:keyOwner']=true; key.content='second'; save.action()
-assert(values.personalKey=='synthetic' and values.keyOwner=='Charlie' and settingsLine("Couldn't save the key"))
+assert(values.personalKey=='synthetic-bravo' and values.keyOwner=='Charlie' and settingsLine("Couldn't save the key"))
 broken['set:keyOwner']=nil; quiet(70,"the old key is still Charlie's")
 broken['set:personalKey']=true; key.content='second'; save.action(); broken['set:personalKey']=nil
-assert(values.personalKey=='synthetic' and values.keyOwner~='Delta' and settingsLine("Couldn't save the key"))
+assert(values.personalKey=='synthetic-bravo' and values.keyOwner~='Delta' and settingsLine("Couldn't save the key"))
 quiet(70,'Delta never gets the old key'); who='Charlie'; quiet(70,'nor does Charlie while the save is unfinished')
 emit('Logic'); assert(panelWindow().children[3].content:find('save the key again'),panelWindow().children[3].content)
 who='Delta'; key.content='second'; save.action(); assert(values.personalKey=='second' and values.keyOwner=='Delta')
@@ -498,11 +508,12 @@ key.content='fourth'; save.action(); assert(values.personalKey=='fourth' and val
 lost.keyOwner=true; who='Delta'; key.content='fifth'; save.action(); lost.keyOwner=nil
 assert(values.personalKey=='fourth' and values.keyOwner=='Charlie' and settingsLine("Couldn't save the key"))
 quiet(70,"Delta never gets Charlie's key")
--- The key's read-back fails (each read is CheckExists then Get).
-broken['get:personalKey']=nth(1,2); key.content='fifth'; save.action(); broken['get:personalKey']=nil
+-- The key's read-back fails (each read is CheckExists then Get; Save's check of the saved keys
+-- makes the first read).
+broken['get:personalKey']=nth(3,4); key.content='fifth'; save.action(); broken['get:personalKey']=nil
 assert(values.keyOwner~='Delta' and values.keyOwner~='Charlie' and settingsLine("Couldn't save the key"))
 quiet(70,'a failed key read-back pauses Delta'); who='Charlie'; quiet(70,'and Charlie')
-who='Delta'; broken['get:keyOwner']=nth(3); key.content='fifth'; save.action(); broken['get:keyOwner']=nil
+who='Delta'; broken['get:keyOwner']=nth(5); key.content='fifth'; save.action(); broken['get:keyOwner']=nil
 -- The owner write may have landed; either way the key is only ever pending or Delta's.
 assert(values.personalKey=='fifth' and (values.keyOwner=='Delta' or values.keyOwner==require('identity').PENDING) and settingsLine('not tied'))
 key.content='fifth'; save.action(); assert(values.keyOwner=='Delta'); sends('and Save recovers')
@@ -745,8 +756,19 @@ do
   local function body(r) return r.body and json.decode(r.body) end
   local function panelLine() return panelWindow().children[3].content end
   who='Delta'; pump(30,okReply); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
-  -- Test connection names the character the picker knows the key by, without asking again.
-  local n=#requests; test.action(); assert(#requests==n and settingsLine('Connected as Delta'),'Test connection names the character')
+  -- Test connection names the character the picker knows the key by, from a check made now.
+  local n=#requests; test.action(); assert(#requests==n+1 and latest().path=='/api/plugin/v1/status','a fresh check')
+  assert(settingsLine('Checking the connection')); answer(latest())
+  assert(settingsLine('Connected as Delta'),'Test connection names the character')
+  emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+  -- A press while a report is under way waits for that report's reply, which is fresh.
+  sq.z=47; emit('Draw',{timeDeltaSecs=1.1}); emit('ServerLogic'); emit('Draw',{timeDeltaSecs=1.1}); emit('ServerLogic')
+  local busyReq=latest(); assert(busyReq.path=='/api/plugin/v1/report' and not busyReq.answered)
+  n=#requests; test.action(); assert(#requests==n,'no second request while one is under way')
+  assert(settingsLine('Checking the connection') and not settingsLine('Connected as Delta'),'a cached status never answers')
+  answer(busyReq); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+  assert(settingsLine('Connected as Delta'),'the report reply answers the waiting press')
+  sq.z=46
   assert(settingsLine('chunkpicker%.ca > More > Game plugin'),'the key hint says where keys come from')
   -- A world hop drops the request under way and reports nothing until the game is back; the
   -- game then carries on without starting over.
@@ -830,6 +852,73 @@ do
   assert(values.settingsX==200 and values.settingsY==200)
   emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); assert(settingsWindow()==sw2,'and it is not rebuilt afterwards')
   sw2.options.onClose(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+  -- A server setting that can't be read pauses with a reason, never falling back to the default.
+  pump(30,okReply); broken['get:server']=true; quiet(30,'an unreadable server setting pauses')
+  emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+  assert(panelLine():find("Couldn't read the server setting",1,true),panelLine())
+  broken['get:server']=nil; sends('reports resume once the server setting reads')
+  -- A Sync now cut short by a reconnect says so instead of leaving "Syncing now…" up.
+  pump(30,okReply); emit('Draw',{timeDeltaSecs=11})
+  click('Sync now'); assert(settingsLine('Syncing now'))
+  checkbox('sendSkills').options.onChange(nil,nil,'sendSkills',true)
+  assert(settingsLine('Sync interrupted; reconnecting'),'an interrupted Sync now says so')
+  pump(30,okReply)
+  -- With items off, the diagnostics sent to the picker carry no item, pouch, belt or bank
+  -- details; the Diagnostics view still shows them.
+  values.sendItems=false; emit('Draw',{timeDeltaSecs=11}); n=#requests
+  homeButton('Sync now').action(); pump(30,okReply)
+  local sentLines; for i=n+1,#requests do local b=body(requests[i]); if b and b.diagnostics then sentLines=b.diagnostics end end
+  assert(sentLines,'diagnostics went out')
+  local itemsLine,bankLine
+  for _,l in ipairs(sentLines) do
+    if l:find('^Items:') then itemsLine=l end; if l:find('^Bank:') then bankLine=l end
+    assert(not l:find('pouch=',1,true) and not l:find('belt=',1,true),'item details with items off: '..l)
+  end
+  assert(itemsLine=='Items: off' and bankLine=='Bank: off',tostring(itemsLine)..' | '..tostring(bankLine))
+  values.sendItems=true
+  -- A beta tick made during a world hop waits for the game: on the first tick back every reading
+  -- is taken again for beta, before anything is sent.
+  config.Inv={}; Inventory={Find=function(which) return invs[which] end}; invs[93]=container(857,'Yew shortbow'); invs[94]=nil
+  local function both(b) picker(b); return itemPicker(b) end
+  emit('InventoryUpdated',{}); pump(120,both)
+  assert(#withItems(pump(120,both))==0 and #withAchievements(pump(120,both))==0,'everything held on live')
+  emit('GameStateChanged',{newState=37}); checkbox('beta').options.onChange(nil,nil,'beta',true); assert(values.beta==true)
+  n=#requests; for _=1,5 do emit('Draw',{timeDeltaSecs=1}); emit('ServerLogic'); emit('Logic') end
+  assert(#requests==n,'nothing goes out during the hop')
+  emit('GameStateChanged',{newState=30})
+  local back=pump(120,both)
+  local backItems,backAchievements=withItems(back),withAchievements(back)
+  assert(#backItems>=1 and backItems[1].world.beta==true,'items go again, for beta')
+  assert(#backAchievements>=1 and backAchievements[1].world.beta==true,'achievements go again, for beta')
+  for _,b in ipairs(back) do assert(b.world.beta==true,'nothing went out as live after the hop') end
+  checkbox('beta').options.onChange(nil,nil,'beta',false); pump(120,both)
+  config.Inv,Inventory=nil,nil; invs[93]=nil
+  pump(30,okReply)
+  -- A switch saved on retry says so in both Settings views.
+  click('Open in a bigger window'); local sw3=settingsWindow()
+  lost.sendSkills=true; checkbox('sendSkills').options.onChange(nil,nil,'sendSkills',false)
+  assert(settingsLine("Couldn't save that setting"))
+  lost.sendSkills=nil; emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+  assert(values.sendSkills==false and settingsLine('Setting saved'),'the hub hears of the retry')
+  assert(lineIn(settingsWindow(),'Setting saved'),'and so does the window')
+  checkbox('sendSkills').options.onChange(nil,nil,'sendSkills',true); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic')
+  -- Reset look shows each view's own target as stored now.
+  sw3=settingsWindow()
+  local function clickIn(view,label) for _,c in ipairs(view.children) do if c.content==label and c.action then c.action(); return end end; error(label) end
+  clickIn(sw3,'Rollable border'); click('Locked fill'); click('Blue'); assert(hubView().picker.value==0x2F80FFFF)
+  click('Reset look'); local hubColour,windowColour=hubView().picker.value,sw3.picker.value
+  assert(hubColour~=0x2F80FFFF,'the custom fill is gone from the picker')
+  click('Locked fill'); assert(hubView().picker.value==hubColour,'the hub picker shows the locked fill')
+  clickIn(sw3,'Rollable border'); assert(sw3.picker.value==windowColour,'the window picker shows its own target')
+  -- A game window smaller than the settings window rebuilds it to fit, keeping what was typed.
+  emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); sw3=settingsWindow()
+  local function fieldIn(view,text) for _,c in ipairs(view.children) do if c.placeholder and c.placeholder:find(text) then return c end end end
+  fieldIn(sw3,'key').content='half-pasted'; fieldIn(sw3,'Colour code').content='#12'; fieldIn(sw3,'Look code').content='CP1.half'
+  local roomy=root; root=component(nil,{width=sw3.root.width-100,height=sw3.root.height-50}); emit('WindowSizeChanged')
+  local fitted=settingsWindow(); assert(fitted~=sw3 and sw3.destroyed and fitted.options.width==root.width,'rebuilt to fit')
+  assert(fieldIn(fitted,'key').content=='half-pasted' and fieldIn(fitted,'Colour code').content=='#12'
+    and fieldIn(fitted,'Look code').content=='CP1.half','the drafts come back')
+  fitted.options.onClose(); emit('Draw',{timeDeltaSecs=1.1}); emit('Logic'); root=roomy
   -- Save & connect says who the picker knows the key by.
   key.content='fifth'; save.action(); assert(settingsLine('Checking the connection'),'Save & connect checks at once')
   assert(latest().path=='/api/plugin/v1/status'); answer(latest())

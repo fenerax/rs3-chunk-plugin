@@ -84,4 +84,13 @@ local huge = {}
 for i = 1, 5600 do huge[i] = slot(990000 + i % 9999, 2000000000) end
 invs[95] = inv(huge); b:readNow(20); eq(b:pending(20), nil, "held")
 assert(b:describe(20):find("too many"), b:describe(20))
+-- The world is part of the snapshot: the picker's acknowledgement of the live bank never
+-- covers the same bank read on beta.
+invs[95] = inv({slot(995, 100), slot(1351, 1)})
+local e = bank.new(); e:setEnv("live"); e:readNow(30)
+local livePart = e:pending(30); e:partSent(livePart, 30); e:sync({bank = {snapshot = livePart.snapshot}}, 30)
+eq(e:pending(31), nil, "live bank held")
+e:setEnv("beta"); e:readNow(32)
+local betaPart = e:pending(32); assert(betaPart and betaPart.snapshot ~= livePart.snapshot, "beta snapshot differs")
+e:sync({bank = {snapshot = livePart.snapshot}}, 33); assert(e:pending(33), "the live acknowledgement doesn't cover beta")
 print("bank tests passed")

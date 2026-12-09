@@ -67,11 +67,40 @@ local function wrote(store, name, value)
   local ok, stored = store:read(name, "String")
   return ok and stored == value
 end
+-- A real character name in an owner field: not empty and not an unfinished Save.
+local function named(owner) return type(owner) == "string" and owner ~= "" and owner ~= M.PENDING end
+M.OTHERS = "That key is another character's; paste this character's own key and Save"
+M.UNCHECKED = "Couldn't check the saved keys; try again"
+-- Whether `key` is already saved (for any server, selected or parked) and tied to a character
+-- other than `name`. Returns nil when it is free to save, else the reason Save refuses. Storage
+-- that can't be read refuses too: it might hold that character's copy.
+function M.claimed(store, key, name)
+  local slots = {{"personalKey", "keyOwner"}}
+  local listed = pcall(function()
+    for server in pairs(Plugin.urls) do
+      local keyName, ownerName = M.parked(tostring(server))
+      slots[#slots + 1] = {keyName, ownerName}
+    end
+  end)
+  if not listed then slots = {slots[1]} end
+  for _, pair in ipairs(slots) do
+    local readKey, saved = store:read(pair[1], "String")
+    if not readKey then return M.UNCHECKED end
+    if saved == key then
+      local readOwner, owner = store:read(pair[2], "String")
+      if not readOwner then return M.UNCHECKED end
+      if named(owner) and owner ~= name then return M.OTHERS end
+    end
+  end
+end
 -- Saves a new key for the currently logged-in character. Refuses if no character is
--- identified yet so an unbound key cannot later be claimed by another character.
+-- identified yet so an unbound key cannot later be claimed by another character, and refuses a
+-- key already tied to another character: pasting Alpha's key on Bravo never rebinds it.
 function M.save(store, key)
   local name = M.current()
   if not name then return "Log in to the character before saving a key" end
+  local refused = M.claimed(store, key, name)
+  if refused then return refused end
   if not wrote(store, "keyOwner", M.PENDING) then return "Couldn't save the key; try again" end
   if not wrote(store, "personalKey", key) then return "Couldn't save the key; try again" end
   if not wrote(store, "keyOwner", name) then
@@ -82,7 +111,6 @@ end
 -- read-back verification. A key bound to another character is never moved: that character's
 -- progress would go out under this one, so the player pastes this character's own key instead.
 -- Returns true and a line for Settings, or false and the reason it was refused.
-M.OTHERS = "That key is another character's; paste this character's own key and Save"
 function M.bind(store, name)
   if type(name) ~= "string" or name == "" then return false, "Log in to the character first" end
   local readKey, key = store:read("personalKey", "String")
@@ -111,14 +139,37 @@ function M.parked(server) return "personalKey_" .. server, "keyOwner_" .. server
 -- Returns nil when switched, or the reason it wasn't. keyOwner holds PENDING from before the
 -- server changes until the new pair is in, so a switch that stops halfway pauses sending
 -- rather than using one server's key on another, or one character's key on another.
+-- An unfinished pair (keyOwner PENDING: a Save or switch that stopped halfway) is never parked:
+-- it may be half of one server's pair and half of another's, and parking it would overwrite a
+-- good parked copy. When `from` still has a complete parked copy, that copy is put back first
+-- (recovering the switch that stopped); otherwise the unfinished pair is left for Save and every
+-- parked copy stays as it is.
 function M.switch(store, from, to)
-  if from == to then return nil end
   local failed = "Couldn't switch servers; try again"
+  local halfway = "Server switch stopped halfway; save the key again"
   local readKey, key = store:read("personalKey", "String")
   local readOwner, owner = store:read("keyOwner", "String")
   if not readKey or not readOwner then return failed end
   local fromKey, fromOwner = M.parked(from)
-  if key and key ~= "" then
+  local park = true
+  if owner == M.PENDING then
+    park = false
+    local readParked, parkedKey = store:read(fromKey, "String")
+    local readParkedOwner, parkedOwner = store:read(fromOwner, "String")
+    if not readParked or not readParkedOwner then return failed end
+    if type(parkedKey) == "string" and parkedKey ~= "" and parkedOwner ~= nil and parkedOwner ~= M.PENDING then
+      if not (wrote(store, "personalKey", parkedKey) and wrote(store, "keyOwner", parkedOwner)) then
+        return halfway
+      end
+      key, owner, park = parkedKey, parkedOwner, true
+      -- Recovered: the pair lives in personalKey and keyOwner again, in one place.
+      store:forget(fromKey, fromOwner)
+    end
+  end
+  if from == to then return nil end
+  if not park then
+    -- Leave the unfinished pair and from's parked copy alone; to's pair replaces it below.
+  elseif key and key ~= "" then
     -- Park the current pair under `from`, PENDING first so a half-written copy pauses sending.
     if not (wrote(store, fromOwner, M.PENDING) and wrote(store, fromKey, key)
         and wrote(store, fromOwner, owner or "")) then
@@ -143,16 +194,17 @@ function M.switch(store, from, to)
       local readBack, current = store:read("keyOwner", "String")
       if not readBack or (current or "") ~= (owner or "") then return false end
     end
-    store:forget(fromKey, fromOwner)
+    -- Only a copy this switch parked goes; an unfinished pair parked nothing.
+    if park then store:forget(fromKey, fromOwner) end
     return true
   end
   if not wrote(store, "keyOwner", M.PENDING) then
     -- The write may still have landed; try to put the owner back, else Save settles it.
-    if not rollback() then return "Server switch stopped halfway; save the key again" end
+    if not rollback() then return halfway end
     return failed
   end
   if not wrote(store, "server", to) then
-    if not rollback() then return "Server switch stopped halfway; save the key again" end
+    if not rollback() then return halfway end
     return failed
   end
   -- From here the server is `to` and keyOwner is PENDING: any failure leaves sending paused.

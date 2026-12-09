@@ -29,6 +29,12 @@ M.FILL_LIFT = 20             -- below the border lines so they stay on top
 -- Builds that still miss terrain are retried at most this many times in a row without any
 -- more of it loading; a new region (WorldCreated) or a new signature starts the count again.
 M.MAX_RETRIES = 6
+-- Past the cap, a world update probes up to MISSING_SAMPLES of the tiles that were unloaded (at
+-- most every PROBE_GAP seconds); one that now has a height starts the retries again, at most
+-- MAX_RENEWALS times for one drawing.
+M.MISSING_SAMPLES = 8
+M.PROBE_GAP = 2
+M.MAX_RENEWALS = 10
 -- Chunks only your partner has unlocked (shared access): an outline, a light ground tint, or nothing.
 M.PARTNER = 0x2EC4B6
 M.PARTNER_MODES = {outline = true, tint = true, off = true}
@@ -145,7 +151,7 @@ function M.geometry(rows, height, style, here)
   end
   -- parts holds index ranges into positions, lines and tris, one per edge or fill; see M.split.
   local out = {positions = {}, rgba = {}, lines = {}, tris = {}, parts = {},
-    edges = 0, walls = 0, fills = 0, missing = 0,
+    edges = 0, walls = 0, fills = 0, missing = 0, missingTiles = {},
     originX = (minX or 0) * M.TILES * M.TILE, originZ = (minZ or 0) * M.TILES * M.TILE}
   if not minX then return out end
   -- Terrain heights, cached per tile; false marks a tile already found unloaded.
@@ -156,6 +162,10 @@ function M.geometry(rows, height, style, here)
     if h == nil then
       h = height(tx, tz) or false
       cache[key] = h
+      -- A few of the unloaded tiles, to probe later (see MISSING_SAMPLES).
+      if not h and #out.missingTiles < M.MISSING_SAMPLES then
+        out.missingTiles[#out.missingTiles + 1] = {tx, tz}
+      end
     end
     return h or nil
   end
@@ -396,8 +406,25 @@ function M.new(options)
   end
   -- A world update may have loaded terrain; a new region (created) also restarts the retry count.
   function self:worldChanged(created)
-    if created then self.retries = 0 end
+    if created then self.retries, self.renewals = 0, 0 end
     if self.incomplete then self.retry = true end
+  end
+  -- Ground height at a tile on `floor`, or nil while it isn't loaded.
+  local function heightOn(floor)
+    return function(tx, tz)
+      local h, ok = World.GetGroundHeight(floor, tx * M.TILE, tz * M.TILE)
+      if ok == false or type(h) ~= "number" or h < 0 then return nil end
+      return h
+    end
+  end
+  -- Whether any sampled tile that was unloaded at the last build has a height now.
+  local function loadedSince()
+    local height = heightOn(self.floor)
+    for _, tile in ipairs(self.missingTiles or {}) do
+      local ok, h = pcall(height, tile[1], tile[2])
+      if ok and h then return true end
+    end
+    return false
   end
   -- Called every tick and on settings changes; cheap unless something the drawing depends on changed.
   function self:update(position, status, now)
@@ -419,11 +446,23 @@ function M.new(options)
     -- fifteen seconds in case that event never arrives, up to MAX_RETRIES times in a row that
     -- load nothing more.
     local age = now - (self.builtAt or 0)
+    -- Retries paused at the cap start again when a world update has loaded a tile that was
+    -- missing: a few of those tiles are probed, not the whole drawing rebuilt.
+    if signature == self.signature and self.incomplete and self.retry and (self.retries or 0) >= M.MAX_RETRIES
+        and (self.renewals or 0) < M.MAX_RENEWALS and now - (self.probedAt or -math.huge) >= M.PROBE_GAP then
+      self.probedAt = now
+      self.retry = false
+      if loadedSince() then
+        self.retries = 0
+        self.renewals = (self.renewals or 0) + 1
+        self.retry = true
+      end
+    end
     local retry = self.incomplete and (self.retries or 0) < M.MAX_RETRIES
       and (self.retry and age >= 2 or age >= 15)
     if signature == self.signature and not retry then return end
     self.retry = false
-    if signature ~= self.signature then self.retries, self.missing = 0, nil end
+    if signature ~= self.signature then self.retries, self.missing, self.renewals = 0, nil, 0 end
     local before = self.missing
     local ok, err = pcall(function() self:build(rows, position.floor, now, style, here) end)
     -- A retry that loaded nothing more counts toward the cap; any progress resets it.
@@ -439,14 +478,12 @@ function M.new(options)
   end
   function self:build(rows, floor, now, style, here)
     style = style or M.style()
-    local geometry = M.geometry(rows, function(tx, tz)
-      local h, ok = World.GetGroundHeight(floor, tx * M.TILE, tz * M.TILE)
-      if ok == false or type(h) ~= "number" or h < 0 then return nil end
-      return h
-    end, style, here)
+    local geometry = M.geometry(rows, heightOn(floor), style, here)
     self.builtAt = now
+    self.floor = floor
     self.incomplete = geometry.missing > 0
     self.missing = geometry.missing
+    self.missingTiles = geometry.missingTiles
     self.edges = geometry.edges
     self.walls = geometry.walls
     self.fills = geometry.fills

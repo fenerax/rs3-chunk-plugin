@@ -56,9 +56,19 @@ function M.new(db)
   end
   -- The chosen server, a name from plugin.json's urls. Before any choice it is scratch,
   -- for beta testing; a Hub build lists only production, so it falls back to that.
-  function self:server()
-    local saved = self:get("server", "String", nil)
-    if saved then return saved end
+  -- nil when the saved choice can't be read: the default applies only when storage confirms
+  -- no choice was ever saved, so a read error never sends the key to another server.
+  function self:readServer()
+    local readable, saved = self:read("server", "String")
+    if not readable then return nil end
+    if type(saved) == "string" and saved ~= "" then return saved end
+    if saved ~= nil and saved ~= "" then return nil end
+    return self:defaultServer()
+  end
+  -- For display only: the selected server, or "unreadable". Anything that sends, parks or
+  -- forgets a key uses readServer() and stops on nil.
+  function self:server() return self:readServer() or "unreadable" end
+  function self:defaultServer()
     local names = {}
     pcall(function()
       for name in pairs(Plugin.urls) do names[#names + 1] = tostring(name) end

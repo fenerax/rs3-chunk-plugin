@@ -76,6 +76,10 @@ local function isBank(event)
 end
 function M.new()
   local self = {}
+  -- The world (live or beta) the bank is read on. It is part of the snapshot name, so the
+  -- picker's acknowledgement of one world's bank never covers the other's.
+  self.env = "unknown"
+  function self:setEnv(env) self.env = env or "unknown" end
   -- seenAt is when the bank was last seen open or changed; sentSeenAt is the seenAt the picker
   -- has, from the first part of the set it holds.
   function self:reset()
@@ -114,7 +118,7 @@ function M.new()
     if not rows then return end
     local encoded = {}
     for i, row in ipairs(rows) do encoded[i] = json.encode(row) end
-    local snapshot = checksum(table.concat(encoded, ","))
+    local snapshot = checksum(self.env .. ":" .. table.concat(encoded, ","))
     if seen or snapshot ~= self.snapshot or not self.seenAt then self.seenAt = now end
     if snapshot == self.snapshot and (self.parts or self.warning) then return end
     local parts = M.split(rows)

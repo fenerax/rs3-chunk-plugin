@@ -130,5 +130,53 @@ Plugin = {urls = {production = {}}}
 assert(store:server() == 'production')
 values.server = 'home'
 assert(store:server() == 'home', 'a saved choice wins')
+-- A server choice that can't be read is never replaced by the default: readServer gives nil
+-- (callers pause), and server() only names it for display.
+broken['get:server'] = true
+assert(store:readServer() == nil and store:server() == 'unreadable', 'a read error never falls back to the default')
+broken['get:server'] = nil
+values.server = ''; assert(store:readServer() == 'production', 'an empty choice is no choice')
+
+-- An unfinished pair is never parked over a good parked copy. A switch scratch -> home stopped
+-- after the server changed: home's key never loaded, scratch's key is live under PENDING.
+Plugin = {urls = {home = {}, scratch = {}}}
+local function stopped()
+  for k in pairs(values) do values[k] = nil end
+  values.server, values.personalKey, values.keyOwner = 'home', 'scratchkey', identity.PENDING
+  values.personalKey_scratch, values.keyOwner_scratch = 'scratchkey', 'Alpha'
+  values.personalKey_home, values.keyOwner_home = 'homekey', 'Alpha'
+  who = 'Alpha'
+end
+-- Choosing scratch again recovers: home's parked pair stays exactly as it was.
+stopped()
+assert(identity.switch(store, 'home', 'scratch') == nil and values.server == 'scratch')
+assert(values.personalKey == 'scratchkey' and values.keyOwner == 'Alpha' and check:check(key()) == nil)
+assert(values.personalKey_home == 'homekey' and values.keyOwner_home == 'Alpha', "home's parked pair survives")
+-- Choosing home again does the same, and home's key goes live.
+stopped()
+assert(identity.switch(store, 'home', 'home') == nil and values.personalKey == 'homekey' and values.keyOwner == 'Alpha')
+assert(values.personalKey_home == nil, 'the recovered pair lives in one place')
+-- With no good parked copy to recover, the unfinished pair is left for Save; nothing is parked.
+stopped(); values.personalKey_home, values.keyOwner_home = 'homekey', identity.PENDING
+assert(identity.switch(store, 'home', 'scratch') == nil and values.personalKey == 'scratchkey' and values.keyOwner == 'Alpha')
+assert(values.personalKey_home == 'homekey' and values.keyOwner_home == identity.PENDING, 'nothing parked over it')
+-- A parked pair that can't be read stops the switch.
+stopped(); broken['get:keyOwner_home'] = true
+assert(identity.switch(store, 'home', 'scratch') == "Couldn't switch servers; try again"); broken['get:keyOwner_home'] = nil
+assert(values.personalKey_home == 'homekey' and values.keyOwner_home == 'Alpha' and values.server == 'home')
+
+-- Save refuses a key already saved for another character, on this server or parked for another.
+for k in pairs(values) do values[k] = nil end
+values.server = 'scratch'; who = 'Alpha'
+assert(identity.save(store, 'alphakey') == nil and values.keyOwner == 'Alpha')
+who = 'Bravo'
+assert(identity.save(store, 'alphakey') == identity.OTHERS and values.keyOwner == 'Alpha', "Alpha's key is not Bravo's")
+assert(identity.switch(store, 'scratch', 'home') == nil and values.personalKey_scratch == 'alphakey')
+assert(identity.save(store, 'alphakey') == identity.OTHERS and values.personalKey == nil, 'a parked copy counts too')
+assert(identity.save(store, 'bravokey') == nil and values.keyOwner == 'Bravo', "Bravo's own key saves")
+who = 'Alpha'; assert(identity.save(store, 'alphakey') == nil and values.keyOwner == 'Alpha', 'the owner may save it again')
+-- Saved keys that can't be read refuse too: one of them might be that key.
+who = 'Bravo'; broken['get:personalKey_scratch'] = true
+assert(identity.save(store, 'newkey') == identity.UNCHECKED and values.personalKey == 'alphakey'); broken['get:personalKey_scratch'] = nil
 Plugin = nil
 print('server key tests passed')

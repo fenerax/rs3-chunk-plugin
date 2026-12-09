@@ -147,7 +147,11 @@ local function connection()
     return nil, nil, "Couldn't save a setting; retrying (or change it again in Settings)"
   end
   if onBeta() == nil then return nil, nil, "Couldn't read the beta world setting; open Settings and Save" end
-  local ok, handle = pcall(function() return Plugin.urls[store:server()] end)
+  -- A server choice that can't be read pauses: falling back to the default would send this
+  -- key to a server it may not belong to.
+  local server = store:readServer()
+  if not server then return nil, nil, "Couldn't read the server setting; paused (choose a server in Settings)" end
+  local ok, handle = pcall(function() return Plugin.urls[server] end)
   if not ok or not handle then return nil, nil, "Choose a manifest server in Settings" end
   return handle, key
 end
@@ -181,7 +185,7 @@ local function changed()
   syncNotify = nil
   if notify then
     local _, _, msg = connection()
-    if msg then pcall(notify, msg) end
+    pcall(notify, msg or "Sync interrupted; reconnecting…")
   end
   -- Resend progress after reconnect/server/world changes; leave its review to the picker. The
   -- quest configs found at login stay: the game's quest list hasn't changed.
@@ -230,23 +234,33 @@ local function syncNow(notify)
 end
 -- The world (beta or live) the cached readings belong to. Achievements, items and the bank read
 -- on one world say nothing about the other, so a change drops them and reads again; journal
--- events keep the world they were seen in. Returns true when it changed (and changed() ran).
+-- events keep the world they were seen in. Their snapshot names carry the world too.
+-- A change made while not in the game (a world hop, a loading screen) waits: the readings can
+-- only be taken again in the game, so the switch happens on the first game tick back, before
+-- anything is sent. Returns true when it switched (and changed() ran).
 local lastEnv = nil
+local function setEnv(env)
+  achievements:setEnv(env)
+  bank:setEnv(env)
+end
 local function checkEnv()
   local env = worldEnv()
   if env == "unknown" then return false end
   if lastEnv == nil or env == lastEnv then
     lastEnv = env
+    setEnv(env)
     return false
   end
+  if not playing then return false end
   lastEnv = env
+  setEnv(env)
   achievements:reset()
   bank:reset()
-  if playing then
-    achievements:login(now)
-    bank:login(now)
-  end
+  achievements:login(now)
+  bank:login(now)
   items:envChanged(now, env)
+  items:readNow(now, env)
+  -- changed() reconnects and reads skills and quests again (progress:login).
   changed()
   return true
 end
@@ -262,6 +276,10 @@ local function retryUnsaved()
       saved = true
     end
   end
+  if saved then
+    pcall(function() settings:saved() end)
+    pcall(function() settingsWindow:saved() end)
+  end
   if saved and next(unsaved) == nil and not checkEnv() then changed() end
 end
 -- "Connected as <name>", from the picker's status, never more than a short plain line.
@@ -273,19 +291,43 @@ local function connectedLine()
   return "Connected as " .. name:sub(1, 40)
 end
 local KEY_REFUSED = "Key not accepted; paste a new key and Save"
--- A Test connection that found a request under way waits for its outcome; render() answers it.
-local pendingTest = nil
+-- Test connection presses waiting for an answer from the picker given after the press:
+-- {done, at, failures}. One status request answers them all (testInFlight); a report reply that
+-- lands after a press answers it too. render() answers them, and starts the request once the
+-- connection is free.
+local pendingTests = {}
+local testInFlight = false
+local function answerTests(reply, which)
+  local kept = {}
+  for _, waiting in ipairs(pendingTests) do
+    if which == nil or which(waiting) then pcall(waiting.done, reply) else kept[#kept + 1] = waiting end
+  end
+  pendingTests = kept
+end
+local function startTest(handle, key)
+  testInFlight = true
+  net:test(now, handle, key, function(ok, _, code)
+    testInFlight = false
+    if ok then answerTests(connectedLine())
+    elseif net.blocked then answerTests(KEY_REFUSED)
+    else answerTests(net.message .. " (HTTP " .. tostring(code) .. ")") end
+  end)
+end
 local function answerTest(message)
-  local waiting = pendingTest
-  if not waiting then return end
-  local reply
-  if message then reply = message
-  elseif net.blocked then reply = KEY_REFUSED
-  elseif net.status then reply = connectedLine()
-  elseif net.failures > waiting.failures then reply = "Can't reach the picker; retrying"
-  elseif now - waiting.at < TEST_WAIT then return end
-  pendingTest = nil
-  if reply then pcall(waiting.done, reply) end
+  if #pendingTests == 0 then return end
+  if message then return answerTests(message) end
+  if net.blocked then return answerTests(KEY_REFUSED) end
+  -- A check dropped by a reconnect (its reply is ignored) is started again below.
+  if testInFlight and not net.busy then testInFlight = false end
+  if net.status and net.lastSync then
+    answerTests(connectedLine(), function(waiting) return net.lastSync >= waiting.at end)
+  end
+  answerTests("Can't reach the picker; retrying", function(waiting) return net.failures > waiting.failures end)
+  answerTests("No answer from the picker yet; try again", function(waiting) return now - waiting.at >= TEST_WAIT end)
+  if #pendingTests > 0 and not testInFlight and net:ready(now) then
+    local handle, key = connection()
+    if handle then startTest(handle, key) end
+  end
 end
 panel = require("panel").new(store, {
   openTasks = function() tasksWindow:open() end,
@@ -296,7 +338,8 @@ local settingsCallbacks = {
   connectionChanged = function()
     forgetPicker()
     require("items").invalidateBinding()
-    pendingTest = nil
+    -- A press waiting on the old connection hears back from the new one: render() checks it.
+    testInFlight = false
     changed()
   end,
   openWindow = function() settingsWindow:open() end,
@@ -316,8 +359,10 @@ local settingsCallbacks = {
       if not checkEnv() then changed() end
     end
   end,
-  -- Says how the connection stands now: a setup problem, a refused key, the character the picker
-  -- knows the key by, or (while a request is under way) the outcome once it lands.
+  -- Says how the connection stands: a setup problem or a refused key at once; otherwise a fresh
+  -- answer from the picker (the character it knows the key by), from a status request made now
+  -- or shared with one already under way, or from the next reply if the connection is busy.
+  -- A cached status from before the press never answers it.
   test = function(done)
     local handle, key, message = connection()
     if not handle then
@@ -328,22 +373,18 @@ local settingsCallbacks = {
       done(KEY_REFUSED)
       return
     end
-    if net.status then
-      done(connectedLine())
+    pendingTests[#pendingTests + 1] = {done = done, at = now, failures = net.failures}
+    if testInFlight and net.busy then
+      done("Checking the connection…")
       return
     end
-    pendingTest = {done = done, at = now, failures = net.failures}
-    if net.busy or not net:ready(now) then
-      done(net.failures > 0 and "Can't reach the picker; retrying" or "Connecting…")
+    testInFlight = false
+    if net:ready(now) then
+      done("Checking the connection…")
+      startTest(handle, key)
       return
     end
-    done("Checking the connection…")
-    net:test(now, handle, key, function(ok, _, code)
-      pendingTest = nil
-      if ok then done(connectedLine())
-      elseif net.blocked then done(KEY_REFUSED)
-      else done(net.message .. " (HTTP " .. tostring(code) .. ")") end
-    end)
+    done(net.failures > 0 and "Can't reach the picker; retrying" or "Checking the connection…")
   end,
 }
 -- The same settings controls on the hub's settings page and in our own resizable window.
@@ -354,8 +395,17 @@ settings.peer = settingsWindow
 settingsWindow.peer = settings
 
 -- Shown on the Diagnostics view of the content page, printed to the console by its Print to
--- console button, and sent to the picker.
-local function diagnosticLines()
+-- console button, and sent to the picker. `outbound` (the copy sent to the picker) leaves out
+-- what a switched-off send box covers: with items off, no item, pouch, coin, belt or bank
+-- details; with achievements off, no achievement counts.
+local function diagnosticLines(outbound)
+  local itemsLine = "Items: " .. items:describe() .. "; picker accepts=" .. tostring(net:accepts("items"))
+    .. "; pouch=" .. tostring(net:accepts("pouch")) .. "; belt=" .. tostring(net:accepts("toolbelt"))
+  local bankLine = "Bank: " .. bank:describe(now) .. "; picker accepts=" .. tostring(net:accepts("bank"))
+  local achievementsLine = "Achievements: " .. achievements:describe()
+    .. "; picker accepts=" .. tostring(net:accepts("achievements"))
+  if outbound and not allowed("sendItems") then itemsLine, bankLine = "Items: off", "Bank: off" end
+  if outbound and not allowed("sendAchievements") then achievementsLine = "Achievements: off" end
   local lines = {
     "Chunk Picker 1.0.0",
     "Stdlib: os=" .. type(os) .. " io=" .. type(io) .. " utf8=" .. type(utf8) .. " load=" .. type(load),
@@ -377,11 +427,9 @@ local function diagnosticLines()
     "Panel: " .. (panel.error or "ready") .. "; storage=" .. tostring(store.writeOK)
       .. "; resizable=" .. tostring(panel.resizable),
     "Payload: " .. (net.payloadWarning or "within 16 KB"),
-    "Achievements: " .. achievements:describe()
-      .. "; picker accepts=" .. tostring(net:accepts("achievements")),
-    "Items: " .. items:describe() .. "; picker accepts=" .. tostring(net:accepts("items"))
-      .. "; pouch=" .. tostring(net:accepts("pouch")) .. "; belt=" .. tostring(net:accepts("toolbelt")),
-    "Bank: " .. bank:describe(now) .. "; picker accepts=" .. tostring(net:accepts("bank")),
+    achievementsLine,
+    itemsLine,
+    bankLine,
     "Shading: " .. shading:describe(),
     "Tasks window: " .. tasksWindow:describe(),
     "Locked warning: " .. warning:describe(),
@@ -418,11 +466,11 @@ local function diagnosticLines()
 end
 -- The picker shows these under the key, so they go there instead of the console.
 local function pickerLines()
-  local lines = diagnosticLines()
+  local lines = diagnosticLines(true)
   for _, line in ipairs(shading:debugLines()) do lines[#lines + 1] = line end
   return lines
 end
-diagnostics = require("diagnostics").new(diagnosticLines)
+diagnostics = require("diagnostics").new(function() return diagnosticLines(false) end)
 home = require("home").new({
   panelShown = function() return store:get("showPanel", "Bool", true) end,
   togglePanel = function()
@@ -500,6 +548,7 @@ local function enterGame()
   sessionCharacter = require("identity").current()
   local env = worldEnv()
   lastEnv = env ~= "unknown" and env or nil
+  setEnv(env)
   changed()
   achievements:login(now)
   items:login(now, worldEnv())

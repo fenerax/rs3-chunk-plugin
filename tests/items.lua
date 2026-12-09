@@ -5,13 +5,14 @@ local sha256 = require("sha256")
 local function eq(actual, expected, why)
   assert(actual == expected, (why or "") .. ": " .. tostring(actual) .. " ~= " .. tostring(expected))
 end
--- PersistentDB mock: strings stop at a NUL, as in the game. broken[key] makes calls on it throw.
-local values, broken = {}, {}
+-- PersistentDB mock: strings stop at a NUL, as in the game. broken[key] makes calls on it throw;
+-- unwritable[key] only its writes.
+local values, broken, unwritable = {}, {}, {}
 local db = {CheckExists = function(_, k) if broken[k] then error("storage") end return values[k] ~= nil end,
   Delete = function(_, k) if broken[k] then error("storage") end values[k] = nil end}
 for _, kind in ipairs({"Bool", "Int", "String"}) do
   db["Get" .. kind] = function(_, k) if broken[k] then error("storage") end return values[k] end
-  db["Set" .. kind] = function(_, k, v) if broken[k] then error("storage") end
+  db["Set" .. kind] = function(_, k, v) if broken[k] or unwritable[k] then error("storage") end
     if type(v) == "string" then v = v:match("^[^\0]*") end
     values[k] = v; return true end
 end
@@ -282,16 +283,35 @@ as("Bravo", "synthetic-bravo-key"); invs[94] = inv({slot(201, "Bravo hat"), slot
 bravoTracker:readNow(451)
 eq(#savedJournal().events, 2, "Bravo's slot has both"); as("Alpha", "synthetic-alpha-key")
 eq(#savedJournal().events, 2, "Alpha's slot was not overwritten by Bravo's save")
--- Two sessions of one binding: a slot someone else wrote since this session looked is taken
--- over, never overwritten.
+-- Two sessions of one binding: a slot someone else wrote since this session looked is merged,
+-- never overwritten. Both sessions' observations survive, each under one number.
 local first = items.new(store); invs[94] = inv({slot(101, "Alpha hat"), slot(102, "Alpha boots")}); first:login(460)
 local second = items.new(store); second:login(461)
 invs[94] = inv({slot(101, "Alpha hat"), slot(103, "Alpha gloves")}); second:readNow(462)
 eq(savedJournal().writer, second.writer)
 invs[94] = inv({slot(101, "Alpha hat"), slot(104, "Alpha ring")}); first:readNow(463)
-local ids = {}; for _, event in ipairs(savedJournal().events) do ids[#ids + 1] = event[2] end
-assert(table.concat(ids, ","):find("103", 1, true), "the other session's event survives: " .. table.concat(ids, ","))
+local function storedIds()
+  local list = {}; for _, event in ipairs(savedJournal().events) do list[#list + 1] = event[1] .. ":" .. event[2] end
+  return table.concat(list, ",")
+end
+eq(storedIds(), "1:101,2:102,3:103,4:104", "the other session's 103 and this session's 104 both survive")
 assert(first:describe():find("taken over"), first:describe())
+-- The same repeated by the other session (the same writer twice) is still noticed.
+invs[94] = inv({slot(101, "Alpha hat"), slot(105, "Alpha cape")}); second:readNow(464)
+invs[94] = inv({slot(101, "Alpha hat"), slot(106, "Alpha belt")}); second:readNow(465)
+invs[94] = inv({slot(101, "Alpha hat"), slot(107, "Alpha amulet")}); first:readNow(466)
+eq(storedIds(), "1:101,2:102,3:103,4:104,5:105,6:106,7:107", "repeated writes by one other session merge too")
+-- A session only offers what is on disk, so an event number never names two items.
+body, key = second:pending(467)
+local offered = {}; for _, event in ipairs(body.journal.events) do offered[#offered + 1] = event[1] .. ":" .. event[2] end
+eq(table.concat(offered, ","), "1:101,2:102,3:103,4:104,5:105,6:106", "second offers its saved copy, consistent with disk")
+-- Both drain: an ack through one session empties the slot, and the other's later save keeps it so.
+body, key = first:pending(467); first:sent(key, 467)
+eq(#body.journal.events, 7, "every observation offered")
+first:sync({items = {snapshot = body.snapshot, journal = {id = body.journal.id, event = 7}}}, 468)
+eq(storedIds(), "", "drained")
+invs[94] = inv({slot(101, "Alpha hat"), slot(108, "Alpha gloves 2")}); second:readNow(469)
+eq(storedIds(), "8:108", "a stale session's save adds only its new item, never resurrecting acknowledged ones")
 
 -- The destination hash is computed once per server and key, not on every pending() call.
 local hashes = items.bindingHashes
@@ -307,6 +327,11 @@ local liveSnapshot = tracker:pending(490).snapshot
 tracker:envChanged(491, "beta"); tracker:tick(491)
 body = tracker:pending(491, {world = true}); assert(body.snapshot ~= liveSnapshot, "beta snapshot differs")
 eq(body.journal.events[1][4], "live", "journal events keep the world they were seen in")
+-- Still worn after the switch: the item is observed again on beta, as its own event.
+eq(#body.journal.events, 2, "worn on live, then on beta")
+eq(body.journal.events[2][2], 101); eq(body.journal.events[2][4], "beta", "the beta observation is not hidden by the live one")
+tracker:envChanged(492, "live"); tracker:tick(492)
+eq(#tracker:pending(492, {world = true}).journal.events, 2, "already listed for live: not added again")
 
 -- Capacity never evicts pending observations, and acknowledged empty slots can be reused.
 clearJournals()
@@ -449,4 +474,90 @@ var = {VarPlayer = setmetatable({}, {__pairs = function() error("must not scan a
   __index = function(_, k) return vars[k] end})}
 tracker = items.new(store); tracker:login(3100); assert(tracker.toolbelt, "belt read from the cached var list")
 var = nil
+
+-- Cached belt entries hold identifiers only, never var objects: a var that can't be found now
+-- makes the belt unreadable instead of reading a stale object.
+var = {VarPlayer = vars}; items.forgetBeltVars()
+found = items.beltVars()
+for _, entry in ipairs(found) do eq(entry.variable, nil, "no object cached"); assert(entry.key and entry.name) end
+local hatchet = vars[2]; vars[2] = nil
+eq(items.belt(found), nil, "a var that disappeared is unreadable, not a stale value")
+vars.TOOLBELT_HATCHET = {configName = "TOOLBELT_HATCHET", id = -2986, value = 1, isVarBit = true}
+assert(items.belt(found), "found again by its config name")
+vars.TOOLBELT_HATCHET = nil; vars[2] = hatchet; var = nil; items.forgetBeltVars()
+
+-- Storage unreadable while more was noticed than the stored journal has room for: what doesn't
+-- fit stays queued under the memory journal's own id and numbers, never dropped.
+clearJournals(); invs[93] = inv({})
+local nearlyFull = {}; for i = 1, items.JOURNAL - 2 do nearlyFull[i] = slot(5000 + i, "Stored " .. i) end
+invs[94] = inv(nearlyFull); tracker = items.new(store); tracker:login(4000)
+eq(#savedJournal().events, items.JOURNAL - 2)
+local storedId = savedJournal().id
+broken[slotName()] = true
+invs[94] = inv({slot(6001, "Memory 1"), slot(6002, "Memory 2"), slot(6003, "Memory 3"), slot(6004, "Memory 4"), slot(6005, "Memory 5")})
+tracker = items.new(store); tracker:login(4001)
+body, key = tracker:pending(4001); tracker:sent(key, 4001)
+local memoryId = body.journal.id; assert(memoryId ~= storedId); eq(#body.journal.events, 5, "memory journal offered")
+broken[slotName()] = nil; tracker:tick(4011)
+eq(#savedJournal().events, items.JOURNAL, "two joined the stored journal")
+-- (The same content waits RESEND before it is offered again.)
+body, key = tracker:pending(4070)
+eq(body.journal.id, memoryId, "the rest wait under the memory journal's own id")
+local rest = {}; for _, event in ipairs(body.journal.events) do rest[#rest + 1] = event[1] .. ":" .. event[2] end
+eq(table.concat(rest, ","), "3:6003,4:6004,5:6005", "with the numbers already offered")
+assert(tracker:describe():find("held in memory=3"), tracker:describe())
+tracker:sent(key, 4070)
+tracker:sync({items = {snapshot = body.snapshot, journal = {id = memoryId, event = 5}}}, 4071)
+eq(tracker:pending(4071).journal.id, storedId, "an emptied side journal goes; the stored one is next")
+
+-- A migrated journal whose draining slot can't be read is read again later, never skipped.
+clearJournals(); invs[94] = inv({})
+tracker = items.new(store); tracker:login(4200)
+local drainSlot = slotName() .. ".old"
+values[drainSlot] = json.encode({version = 3, writer = "00", id = "3333333333333333", owner = "Alpha",
+  destination = destination(), next = 2, events = {{1, 81, "Drained hat"}}})
+broken[drainSlot] = true; tracker = items.new(store); tracker:login(4201)
+assert(tracker:pending(4201).journal.id ~= "3333333333333333", "unreadable: not offered yet")
+broken[drainSlot] = nil; tracker:tick(4205); assert(tracker:pending(4205).journal.id ~= "3333333333333333", "waits for the retry")
+tracker:tick(4211); eq(tracker:pending(4211).journal.id, "3333333333333333", "read again and drained first")
+
+-- A new slot that can't be listed stays in memory and is listed and saved on retry; while a
+-- listing is missing, no other slot is allocated.
+clearJournals()
+unwritable.itemJournals = true
+tracker = items.new(store); tracker:login(4300)
+eq(savedJournal(), nil, "not written before it is listed")
+assert(tracker:describe():find("journal list unwritable"), tracker:describe())
+unwritable.itemJournals = nil; tracker:tick(4310)
+assert(savedJournal(), "saved once listed")
+eq(json.encode(json.decode(values.itemJournals)), json.encode({slotName():sub(#"itemJournal." + 1)}), "listed")
+-- A slot gone missing while a session holds it (removed as empty) is listed again on save, and a
+-- failed listing blocks allocations until it is retried.
+values.itemJournals = nil; values[slotName()] = nil; unwritable.itemJournals = true
+invs[94] = inv({slot(7001, "Relisted hat")}); tracker:readNow(4311)
+assert(values[slotName()], "the absent slot is written again")
+assert(tracker:describe():find("journal list not saved"), tracker:describe())
+-- The same session moving to a new binding allocates nothing while that listing is missing.
+who, values.keyOwner, values.personalKey = "Echo", "Echo", "synthetic-echo-key"
+tracker:readNow(4313)
+eq(savedJournal(), nil, "no allocation while a listing is missing")
+assert(tracker:describe():find("journal storage full"), tracker:describe())
+unwritable.itemJournals = nil
+who, values.keyOwner, values.personalKey = "Alpha", "Alpha", "synthetic-alpha-key"
+tracker:tick(4330); assert(not tracker:describe():find("journal list not saved"), tracker:describe())
+eq(#json.decode(values.itemJournals), 1, "listed on retry")
+
+-- Draining slots count toward the eight-journal budget.
+clearJournals()
+for i = 1, items.MAX_JOURNALS - 1 do
+  who, values.keyOwner, values.personalKey = "Budget" .. i, "Budget" .. i, "synthetic-budget-" .. i
+  invs[94] = inv({slot(8000 + i, "Budget item")}); tracker = items.new(store); tracker:login(4400 + i)
+end
+values[slotName() .. ".old"] = json.encode({version = 3, writer = "00", id = "4444444444444444",
+  owner = who, destination = destination(), next = 2, events = {{1, 91, "Old budget"}}})
+who, values.keyOwner, values.personalKey = "Budget8", "Budget8", "synthetic-budget-8"
+tracker = items.new(store); tracker:login(4410)
+eq(savedJournal(), nil, "seven slots plus one draining slot fill the budget")
+assert(tracker:describe():find("journal storage full"), tracker:describe())
+who, values.keyOwner, values.personalKey = "Alpha", "Alpha", "synthetic-alpha-key"
 print("items tests passed")
