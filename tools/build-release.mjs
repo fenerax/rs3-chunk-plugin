@@ -2,8 +2,9 @@
 // top, as chunk-picker-<version digits>.zip. It refuses anything that must never ship: a version
 // that isn't digits and dots or disagrees with the manifest or main.lua, probe or test files, the beta dev
 // tools and cheat commands. A Hub build leaves loopback server URLs out of the zipped manifest
-// and needs at least one HTTPS server; --allow-local keeps them, for a beta zip.
-// Run: node tools/build-release.mjs <output dir outside the repo> --version 0.1.0 [--allow-local]
+// and needs at least one HTTPS server; --allow-local keeps them, for a beta zip. --local-only
+// keeps only the loopback servers, for a beta smoke test that must not reach a real picker.
+// Run: node tools/build-release.mjs <output dir outside the repo> --version 0.1.0 [--allow-local | --local-only]
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,7 +30,7 @@ function files(dir, prefix = '') {
 }
 
 // Returns {zip, warnings, files}; throws Refusal with the reason otherwise.
-export function build({ pluginDir = path.join(repo, 'plugins', 'chunk-picker'), outDir, version, allowLocal = false, repoDir = repo }) {
+export function build({ pluginDir = path.join(repo, 'plugins', 'chunk-picker'), outDir, version, allowLocal = false, localOnly = false, repoDir = repo }) {
   const warnings = [];
   if (typeof version !== 'string' || !/^\d+(\.\d+)*$/.test(version)) throw new Refusal('Give --version as digits and dots, e.g. 0.1.0');
   if (!outDir) throw new Refusal('Give an output directory outside the repo');
@@ -58,7 +59,12 @@ export function build({ pluginDir = path.join(repo, 'plugins', 'chunk-picker'), 
   const urls = Object.entries(manifest.urls ?? {});
   const local = urls.filter(([, url]) => LOCAL.test(String(url))).map(([name]) => name);
   let manifestData = readFileSync(path.join(pluginDir, 'plugin.json'));
-  if (allowLocal) {
+  if (localOnly) {
+    if (!local.length) throw new Refusal('No loopback server URLs in plugin.json for a --local-only build');
+    const left = urls.filter(([name]) => !local.includes(name)).map(([name]) => name);
+    manifestData = Buffer.from(JSON.stringify({ ...manifest, urls: Object.fromEntries(urls.filter(([name]) => local.includes(name))) }, null, 2) + '\n');
+    warnings.push(`Beta build only: loopback servers only (${local.join(', ')})${left.length ? `; left out: ${left.join(', ')}` : ''}`);
+  } else if (allowLocal) {
     if (local.length) warnings.push(`Beta build only: loopback server URLs (${local.join(', ')})`);
   } else {
     const email = typeof manifest.contactEmailAddress === 'string' ? manifest.contactEmailAddress.trim() : '';
@@ -110,7 +116,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const value = name => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
   const outDir = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--version');
   try {
-    const result = build({ outDir, version: value('--version'), allowLocal: flag('--allow-local') });
+    const result = build({ outDir, version: value('--version'), allowLocal: flag('--allow-local'), localOnly: flag('--local-only') });
     for (const w of result.warnings) console.warn(`WARNING: ${w}`);
     console.log(`Built ${result.zip} (${result.files.length} files, ${statSync(result.zip).size} bytes)`);
   } catch (error) {

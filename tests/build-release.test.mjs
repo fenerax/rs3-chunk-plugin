@@ -92,6 +92,14 @@ test('a Hub build leaves loopback servers out; --allow-local keeps them and warn
   refused({ pluginDir: plugin({}, { name: 'Chunk Picker', version: '0.1.0', urls: hosted.urls }) }, /contactEmailAddress/);
 });
 
+test('--local-only keeps only loopback servers, so a smoke-test build cannot reach a real picker', () => {
+  const mixed = plugin({}, { ...hosted, urls: { scratch: 'http://127.0.0.1:8950', home: 'http://localhost:8789', production: 'https://picker.example.com' } });
+  const smoke = build({ pluginDir: mixed, repoDir: path.join(work, 'repo'), outDir: out(), version: '0.1.0', localOnly: true });
+  assert.deepEqual(JSON.parse(unzip(smoke.zip)['plugin.json']).urls, { scratch: 'http://127.0.0.1:8950', home: 'http://localhost:8789' });
+  assert.match(smoke.warnings[0], /loopback servers only \(scratch, home\); left out: production/);
+  refused({ pluginDir: plugin({}, { ...hosted, urls: { production: 'https://picker.example.com' } }), localOnly: true }, /No loopback server URLs/);
+});
+
 test('the zip goes outside the repo', () => {
   const repoDir = path.join(work, 'repo');
   assert.throws(() => build({ pluginDir: plugin({}), repoDir, outDir: path.join(repoDir, 'dist'), version: '0.1.0' }), /outside the repo/);
