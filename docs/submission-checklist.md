@@ -110,6 +110,7 @@ the [submission process](https://developer.runescape.com/rs/submission/process.h
       2026-11-25; replaces the two-letter ribbon initials once live).
 - [ ] Re-test windows on beta against the latest PrettyUI in both Classic and Modern
       interface modes (2026-12-09 blog noted PrettyUI needed updates for Classic mode).
+      Use [beta-smoke.md](beta-smoke.md), which covers Bundles 1 and 2 (#33, #34).
 - [ ] Check whether the encrypted US cloud backup mentioned in `listing.md` and
       `PRIVACY.md` requires Case 3 (adequacy exception form, password `RS3API`) or if
       backups should stay in Canada/EU to remain strictly Case 2.
@@ -177,7 +178,8 @@ the [submission process](https://developer.runescape.com/rs/submission/process.h
 - [x] Upload, submit, and leave mod.io untouched once moderation starts. 1.0.0
       uploaded and published 2026-10-28 (shown as chunk-picker-100-6tpn.zip, 58.75 KB,
       scan passed); Windows, Mac and Linux pending approval.
-- [ ] Work through the report; resubmit with a new version number.
+- [ ] Work through the report; resubmit with a new version number. Run
+      [beta-smoke.md](beta-smoke.md) on the new build first.
 - [ ] Before/with the next mod.io update (`1.0.1` once ready, if not yet under freeze):
   - Copy the updated **Summary** from [listing.md](listing.md) (≤ 150 ASCII chars, no
     plugin name repeat — `submission/process.html` shrank the limit from 250 to 150).
