@@ -151,6 +151,19 @@ shading, tasks, achievements, items and event-lifecycle tests. Given a file path
 HTTP requests `net.lua` would send. `tests/scratch-http.mjs` replays those
 requests against a throwaway picker started from a local picker checkout
 (`PICKER_SOURCE`); it never attaches to a running picker.
+`tests/scratch-sync.mjs` runs the plugin itself under Fengari against two such
+pickers on 127.0.0.1 (ports 8950 and 8951, or `SCRATCH_HTTP_PORT` and the next
+one), through a world hop, a character switch and a timeout, each with a late
+reply landing while the next request is out; a picker restart, with and without a
+plugin reload, for an item worn only while it was down; and beta and unknown-world
+reports, against a save where the same live evidence ticks an item goal:
+
+```bash
+PICKER_SOURCE=../picker FENGARI_HOME=../lua-harness node tests/scratch-sync.mjs
+```
+
+Before a beta session, [docs/beta-smoke.md](docs/beta-smoke.md) lists what only
+the game client can check.
 
 ### Picker API
 
