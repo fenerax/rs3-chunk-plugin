@@ -101,8 +101,10 @@ Closing the dev window hides it until `prl chunk-picker-dev`.
 - `node tools/build-release.mjs <output dir outside the repo> --version 1.0.0`
   builds the Plugin Hub zip (`chunk-picker-100.zip`), leaving loopback server
   URLs out of its manifest. `--allow-local` keeps them, for a beta zip, with a
-  warning. `--local-only` keeps only the loopback servers, for the
-  [beta smoke test](../docs/beta-smoke.md), so the build cannot reach a real picker.
+  warning. `--local-only` keeps only the loopback servers (hostname 127.0.0.1, ::1 or
+  localhost), for the [beta smoke test](../docs/beta-smoke.md), so the build cannot reach a
+  real picker; it builds `chunk-picker-100-local-only.zip`, never the Hub zip's name.
+  Unknown options are refused.
 
 Tests: `node tests/run.cjs` (Lua, including the dev tools' command strings) and
 `node --test tests/build-release.test.mjs tests/replay.test.mjs`.

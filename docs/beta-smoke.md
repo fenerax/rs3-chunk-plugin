@@ -11,7 +11,7 @@ build that cannot reach any other picker, and fresh keys that have never been an
 
 ## Before you start
 
-Do all of this before the game client loads the new build.
+Do steps 1 to 4 before the game client loads the new build.
 
 1. **Disposable picker.** In a picker checkout, start a new game on the `scratch` port in a
    directory that doesn't exist yet, and leave the terminal running:
@@ -20,9 +20,8 @@ Do all of this before the game client loads the new build.
    npm start -- --port 8950 --data-dir var/beta-smoke-1
    ```
 
-   Join it as the README describes, unlock a starting chunk for Explorer 1 and Explorer 2,
-   and open **More → Game plugin**. Leave **Plugin testing mode** off for both: this picker
-   is the one that keeps evidence.
+   Join it as the README describes and open **More → Game plugin**. Leave **Plugin testing
+   mode** off for both players: this picker is the one that keeps evidence.
 2. **Fresh keys.** Create one plugin key for Explorer 1 (key A) and one for Explorer 2
    (key B). Keep them in a text editor. They work only on this picker, so a slip sends
    nothing anywhere else.
@@ -34,14 +33,18 @@ Do all of this before the game client loads the new build.
    node tools/build-release.mjs <a folder outside the repo> --version <plugin.json version> --local-only
    ```
 
-   It warns `loopback servers only (scratch, home); left out: production`. Install that zip
-   on the beta client, with PrettyUI from the Hub. A key saved by an earlier build now has
-   nowhere to go: `production` is not in the manifest, `home` is down, and the new `scratch`
-   picker refuses any old key.
+   It warns `loopback servers only (scratch, home); left out: production` and builds
+   `chunk-picker-<version digits>-local-only.zip`. Install that zip on the beta client, with
+   PrettyUI from the Hub; never one without `-local-only` in its name, which is the Hub
+   build. A mistyped option is refused and builds nothing. A key saved by an earlier build
+   now has nowhere to go: `production` is not in the manifest, `home` is down, and the new
+   `scratch` picker refuses any old key.
 5. **Beta first, then the key.** Log in on character A. Open the plugin's Settings, tick
    **I'm playing on the beta world**, press **scratch** if the server line says anything
    else, paste key A and press **Save & connect**.
-   - Expect: `Connected as Explorer 1`.
+   - Expect: `Connected as Explorer 1`. Line 1 of the panel names the chunk A stands in. If
+     it says `Locked`, unlock that chunk for Explorer 1 in the picker (**Search**, **View**,
+     **Unlock**), so step 3 has an unlocked chunk to walk out of.
 
 Run the list once in **Classic** interface mode and once in **Modern**. Note which mode
 each failure was in.
@@ -53,16 +56,9 @@ your key. If a picture is the only way to show it, crop it to the panel or windo
 wrong, and black out the key field in Settings first: a failed **Save & connect** leaves the
 key in the field, readable.
 
-### On a real picker instead
-
-If you must use a picker that holds real saves, turn on **Plugin testing mode** in
-**More → Game plugin** for both players before the game client starts, and check that
-Activity Info shows it. It protects only the picker it is turned on in, so do it in every
-picker this game install has a key for. Testing mode acknowledges every report and keeps
-nothing, so skip step 15 there; it only works on the disposable picker. Keep testing mode on
-until the last sync has succeeded, and log out of the beta world before you turn it off;
-otherwise later reports count as live. The frozen rollback release `06e15939` ignores
-testing mode, so never run this against it.
+Never run this against a picker that holds real saves, even with its **Plugin testing
+mode** on: testing mode discards each report before the picker records the position, so the
+panel has no chunk state and most steps below can't pass.
 
 ## Steps
 
@@ -125,10 +121,12 @@ testing mode, so never run this against it.
       15 seconds even if the game misses the end of the load.
     - If not: say how long `Loading…` stayed.
 12. **Picker restart.** Stop the disposable picker (Ctrl+C in its terminal). While it is
-    down, equip an item you weren't wearing, then take it off again. After about 30
-    seconds, start it again with the same command.
+    down, equip an item you weren't wearing and keep it on for at least 70 seconds: the
+    plugin is only sure to read worn items once a minute, and an item taken off before a
+    read leaves nothing to report. Then take it off, and start the picker again with the
+    same command.
     - Expect: while it is down the panel says `Can't reach the picker; retrying`. After the
-      restart it returns to the chunk within about 2 minutes, with nothing to press. The
+      restart it returns to the chunk within about 3 minutes, with nothing to press. The
       item shows on the picker's plugin page under Explorer 1, tagged as beta, although
       you are no longer wearing it.
     - If not: say what the panel showed, how long it took, and whether the item arrived.
@@ -142,17 +140,24 @@ testing mode, so never run this against it.
       key in Settings`. Nothing of A's (chunk, partners, roll) shows. The beta box is still
       ticked. Paste key B and **Save & connect**: `Connected as Explorer 2`.
     - If not: type out what B's panel showed before and after the save.
-15. **Items per character** (disposable picker only). On B, equip an item. Log back in on
-    A and equip a different one.
-    - Expect: on the picker's plugin page, each item appears only under its own
-      character (B's under Explorer 2, A's under Explorer 1), tagged as beta. Nothing is
-      ticked.
+15. **Items per character.** On B, equip an item and keep it on for at least 70 seconds
+    (as in step 12). Log out, and log back in on A. Saving key B replaced A's key, so the
+    panel says `Key saved on another character; save this character's own key in Settings`:
+    paste key A, press **Save & connect** and wait for `Connected as Explorer 1`. Then equip
+    a different item and keep it on.
+    - Expect: within about 2 minutes, on the picker's plugin page, each item appears only
+      under its own character (B's under Explorer 2, A's under Explorer 1), tagged as beta.
+      Nothing is ticked.
     - If not: name the item and the character it showed under.
 
 ## Second pass
 
-Switch interface mode, then put things back as they were at step 1: log in on A, press
-**+** if the panel is collapsed, and press **Show panel** on the Home page if it is hidden.
+Switch interface mode, then put things back as they were at step 1:
+
+- Log in on A. If the panel says `Key saved on another character`, paste key A, press
+  **Save & connect** and wait for `Connected as Explorer 1` before going on.
+- Press **+** if the panel is collapsed, and **Show panel** on the Home page if it is hidden.
+
 Run steps 1 to 9 again. Steps 10 to 15 only need one mode unless something looked
 different.
 

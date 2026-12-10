@@ -179,7 +179,8 @@ the [submission process](https://developer.runescape.com/rs/submission/process.h
       uploaded and published 2026-10-28 (shown as chunk-picker-100-6tpn.zip, 58.75 KB,
       scan passed); Windows, Mac and Linux pending approval.
 - [ ] Work through the report; resubmit with a new version number. Run
-      [beta-smoke.md](beta-smoke.md) on the new build first.
+      [beta-smoke.md](beta-smoke.md) first, on a `--local-only` build of the new
+      version (never the Hub zip).
 - [ ] Before/with the next mod.io update (`1.0.1` once ready, if not yet under freeze):
   - Copy the updated **Summary** from [listing.md](listing.md) (≤ 150 ASCII chars, no
     plugin name repeat — `submission/process.html` shrank the limit from 250 to 150).

@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { crc32, inflateRawSync } from 'node:zlib';
-import { build, Refusal } from '../tools/build-release.mjs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { existsSync, readdirSync } from 'node:fs';
+import { build, isLoopback, parseArgs, Refusal } from '../tools/build-release.mjs';
 
 const work = mkdtempSync(path.join(tmpdir(), 'cp-release-'));
 after(() => rmSync(work, { recursive: true, force: true }));
@@ -93,11 +96,50 @@ test('a Hub build leaves loopback servers out; --allow-local keeps them and warn
 });
 
 test('--local-only keeps only loopback servers, so a smoke-test build cannot reach a real picker', () => {
-  const mixed = plugin({}, { ...hosted, urls: { scratch: 'http://127.0.0.1:8950', home: 'http://localhost:8789', production: 'https://picker.example.com' } });
+  const mixed = plugin({}, { ...hosted, urls: { scratch: 'http://127.0.0.1:8950', home: 'http://localhost:8789', ipv6: 'http://[::1]:8951',
+    lookalike: 'https://localhost.example.com', production: 'https://picker.example.com' } });
   const smoke = build({ pluginDir: mixed, repoDir: path.join(work, 'repo'), outDir: out(), version: '0.1.0', localOnly: true });
-  assert.deepEqual(JSON.parse(unzip(smoke.zip)['plugin.json']).urls, { scratch: 'http://127.0.0.1:8950', home: 'http://localhost:8789' });
-  assert.match(smoke.warnings[0], /loopback servers only \(scratch, home\); left out: production/);
+  assert.deepEqual(JSON.parse(unzip(smoke.zip)['plugin.json']).urls, { scratch: 'http://127.0.0.1:8950', home: 'http://localhost:8789', ipv6: 'http://[::1]:8951' });
+  assert.match(smoke.warnings[0], /loopback servers only \(scratch, home, ipv6\); left out: lookalike, production/);
   refused({ pluginDir: plugin({}, { ...hosted, urls: { production: 'https://picker.example.com' } }), localOnly: true }, /No loopback server URLs/);
+});
+
+test('loopback means the parsed hostname is 127.0.0.1, ::1 or localhost, nothing that merely contains one', () => {
+  for (const url of ['http://127.0.0.1:8950', 'http://localhost:8789', 'http://LOCALHOST:8789', 'http://[::1]:8951']) assert.ok(isLoopback(url), url);
+  // Lookalikes use reserved names, and the user-info one is assembled, so the secret scan reads none as a real server.
+  const userInfo = Object.assign(new URL('http://picker.example.test'), { username: 'localhost' }).href;
+  for (const url of ['https://localhost.example.com', userInfo, 'http://127.0.0.1.example.test',
+    'https://picker.example.test/127.0.0.1', 'http://localhost.test', 'not a url', undefined]) assert.ok(!isLoopback(url), String(url));
+  // A Hub build keeps a lookalike as a hosted server, and so refuses one that isn't HTTPS.
+  const lookalike = plugin({}, { ...hosted, urls: { production: 'https://picker.example.com', trick: 'https://localhost.example.com' } });
+  const hub = build({ pluginDir: lookalike, repoDir: path.join(work, 'repo'), outDir: out(), version: '0.1.0' });
+  assert.deepEqual(JSON.parse(unzip(hub.zip)['plugin.json']).urls, { production: 'https://picker.example.com', trick: 'https://localhost.example.com' });
+  refused({ pluginDir: plugin({}, { ...hosted, urls: { production: 'https://picker.example.com', other: 'http://localhost.example.test' } }) }, /must use HTTPS: other/);
+});
+
+test('a smoke-test zip has its own name, so it never overwrites or passes for the Hub zip', () => {
+  const both = plugin({}, { ...hosted, urls: { scratch: 'http://127.0.0.1:8950', production: 'https://picker.example.com' } });
+  const dir = out(), options = { pluginDir: both, repoDir: path.join(work, 'repo'), outDir: dir, version: '0.1.0' };
+  const smoke = build({ ...options, localOnly: true }), hub = build(options);
+  assert.equal(path.basename(smoke.zip), 'chunk-picker-010-local-only.zip');
+  assert.equal(path.basename(hub.zip), 'chunk-picker-010.zip');
+  assert.deepEqual(readdirSync(dir).sort(), ['chunk-picker-010-local-only.zip', 'chunk-picker-010.zip']);
+  assert.deepEqual(Object.keys(JSON.parse(unzip(smoke.zip)['plugin.json']).urls), ['scratch']);
+});
+
+test('the command line refuses unknown options, so a typo never builds a zip', () => {
+  assert.deepEqual(parseArgs(['outdir', '--version', '1.0.0', '--local-only']), { outDir: 'outdir', version: '1.0.0', allowLocal: false, localOnly: true });
+  for (const [args, pattern] of [[['outdir', '--version', '1.0.0', '--local-onyl'], /Unknown option --local-onyl/],
+    [['outdir', '--version'], /--version needs a value/], [['outdir', '--version', '--local-only'], /--version needs a value/],
+    [['outdir', 'other', '--version', '1.0.0'], /One output directory/], [['outdir', '--local-only', '--local-only'], /given twice/]]) {
+    assert.throws(() => parseArgs(args), error => error instanceof Refusal && pattern.test(error.message), args.join(' '));
+  }
+  const version = JSON.parse(readFileSync(new URL('../plugins/chunk-picker/plugin.json', import.meta.url))).version;
+  const dir = out(), tool = fileURLToPath(new URL('../tools/build-release.mjs', import.meta.url));
+  const run = spawnSync(process.execPath, [tool, dir, '--version', version, '--local-onyl'], { encoding: 'utf8' });
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, /REFUSED: Unknown option --local-onyl/);
+  assert.equal(existsSync(dir), false, 'nothing is built');
 });
 
 test('the zip goes outside the repo', () => {
