@@ -22,10 +22,12 @@ const PLAYERS = {
   synthetic3: { id: 'synthetic3', name: 'Synthetic third' },   // a partner only this driver moves
 };
 // "scratch" holds Alpha's and Bravo's players and a partner; "home" is a second picker where
-// Alpha has another key. The plugin's manifest names the same two servers.
+// Alpha has another key. The plugin's manifest names the same two servers. Both saves hold the
+// same item goals (Iron mace, Rune hatchet): home is the control where live evidence ticks them.
+const GOALS = ['rs3:goal:equipment:000654', 'rs3:goal:equipment:0009f8'];
 const SPECS = {
-  scratch: { port, members: [PLAYERS.synthetic, PLAYERS.synthetic2, PLAYERS.synthetic3], provision: ['synthetic', 'synthetic2', 'synthetic3'] },
-  home: { port: port + 1, members: [PLAYERS.synthetic], provision: ['synthetic'] },
+  scratch: { port, members: [PLAYERS.synthetic, PLAYERS.synthetic2, PLAYERS.synthetic3], provision: ['synthetic', 'synthetic2', 'synthetic3'], goals: GOALS },
+  home: { port: port + 1, members: [PLAYERS.synthetic], provision: ['synthetic'], goals: GOALS },
 };
 const ROUTES = /^\/api\/plugin\/v1\/(?:report|status|tasks(?:\?from=\d{1,6})?)$/;
 const SIDECARS = ['plugin-items.json', 'plugin-item-journal-beta.json', 'plugin-item-journal-unknown.json'];

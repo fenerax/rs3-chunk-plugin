@@ -243,6 +243,43 @@ local function carries(r, jid, item)
   for _, n in ipairs(ids) do if n == item then return true end end
   return false
 end
+-- Whether any of the plugin's stored journals still holds an event for `item`.
+local function journalHas(item)
+  for _, j in pairs(journals()) do
+    for _, e in ipairs(j.events) do if e[2] == item then return true end end
+  end
+  return false
+end
+-- Whether a report's worn snapshot lists `item`.
+local function wornIn(r, item)
+  local _, _, items = journalOf(r)
+  for _, row in ipairs(items and plain(items.worn) or {}) do if row[2] == item then return true end end
+  return false
+end
+-- Whether `task` is ticked for `member` in an inspected save.
+local function completed(saved, member, task)
+  for _, m in ipairs(saved.state.members) do
+    if m.id == member then
+      for _, t in ipairs(m.completedTasks or {}) do if t == task then return true end end
+    end
+  end
+  return false
+end
+-- The hub's settings page as one line, for before/after comparisons.
+local function hubText()
+  local lines = {}
+  for _, c in ipairs(hubView().children) do lines[#lines + 1] = tostring(c.content) end
+  return table.concat(lines, ' | ')
+end
+-- A plugin reload, as the client does it: shutdown, then a fresh copy of every plugin module
+-- over the same stored values.
+local preloaded = {}
+local function reload()
+  PluginShutdown()
+  for name in pairs(package.loaded) do if not preloaded[name] then package.loaded[name] = nil end end
+  require('main')
+  emit('SettingsLayerReady', {component = root})
+end
 -- Deep equality of decoded JSON, naming the first path that differs.
 local function same(a, b, path)
   path = path or '$'
@@ -259,6 +296,7 @@ end
 local function scenario()
   local checks = {}
   local function check(cond, what) assert(cond, what); checks[#checks + 1] = what end
+  local MACE, HATCHET = 'rs3:goal:equipment:000654', 'rs3:goal:equipment:0009f8'
   local keys = yield({op = 'keys'})
   emit('SettingsLayerReady', {component = root})
 
@@ -277,8 +315,11 @@ local function scenario()
   check(holds(saved, 'plugin-items.json', 'synthetic', 34830), 'a live report reaches the picker\'s live item evidence')
   check(shows('Synthetic third: no recent report'), 'the partner line before the partner reports')
 
-  -- 2. World hop with a reply still out. The reply to the report sent just before the hop comes
-  -- back after the plugin has reconnected and heard from the picker again.
+  -- 2. World hop with a reply still out. The partner moves just before the old session's last
+  -- report, so that reply names a partner chunk the panel has never shown. It lands while the new
+  -- session's first report is still out, when only the request generation tells them apart; the
+  -- new reply then lands as usual.
+  yield({op = 'partner', x = 50, z = 50})
   local stale
   hold = function(r) if not stale and r.path == REPORT and body(r).position.z == 46 then stale = r; return true end end
   sq.z = 46
@@ -286,36 +327,39 @@ local function scenario()
   hold = nil
   emit('GameStateChanged', {newState = 37})
   check(stale.cancelled, 'a world hop drops the request under way')
-  yield({op = 'partner', x = 50, z = 50})
+  yield({op = 'partner', x = 50, z = 51})
   local n = #requests
   for _ = 1, 5 do tick() end
   check(#requests == n and shows('Reconnecting'), 'nothing goes out during the hop')
   sq.z = 47
+  local replacement
+  hold = function(r) if not replacement and r.path == REPORT and body(r).position.z == 47 then replacement = r; return true end end
   emit('GameStateChanged', {newState = 30})
-  waitFor('a fresh report from z=47', function()
-    return #sentSince(n, function(r) return r.path == REPORT and body(r).position.z == 47 and r.delivered end) > 0
-  end)
+  waitFor('the new session\'s report from z=47', function() return replacement ~= nil end)
+  hold = nil
   render()
-  local fresh, seq = panelText(), values.sequence
-  check(fresh:find('Synthetic third: ', 1, true) and not fresh:find('Synthetic third: no recent report', 1, true),
-    'the new session shows where the partner is now: ' .. fresh)
+  local during, seq, kept = panelText(), values.sequence, journals()
+  check(not during:find('Synthetic Lumbridge', 1, true), 'the panel never showed the old reply\'s partner chunk: ' .. during)
   n = #requests
   deliver(stale); render()
-  check(panelText() == fresh, 'the old session\'s late reply leaves the panel as it was: ' .. panelText())
-  check(#requests == n and values.sequence == seq, 'the late reply sends nothing and moves no sequence')
+  check(panelText() == during, 'the old session\'s late reply leaves the panel as it was: ' .. panelText())
+  check(same(journals(), kept) and #requests == n and values.sequence == seq,
+    'and changes no journal, sends nothing and moves no sequence')
+  deliver(replacement); render()
+  check(shows('Synthetic third: Chunk 12851'), 'the new session\'s reply still lands, with the partner where it is now: ' .. panelText())
   local status = yield({op = 'status', server = 'scratch', member = 'synthetic'})
   check(status.chunkId == tostring(53 * 256 + 47), 'the picker keeps the new position')
 
-  -- 3. Character hop. Alpha's item report is answered only after Bravo has logged in on the
-  -- same client; Bravo then saves a key of its own.
-  invs[94] = container({34830, 'Gud raider chainbody'}, {34828, 'Gud raider shield'})
+  -- 3. Character hop. Alpha's report of an axe is answered only once Bravo has logged in on the
+  -- same client, saved a key of its own and has its first request out.
+  invs[94] = container({34830, 'Gud raider chainbody'}, {34828, 'Gud raider axe'})
   emit('InventoryUpdated', {})
   local late
   hold = function(r) if not late and carries(r, nil, 34828) then late = r; return true end end
-  waitFor('Alpha\'s report of the shield', function() return late ~= nil end)
+  waitFor('Alpha\'s report of the axe', function() return late ~= nil end)
   hold = nil
   local alphaJournal = journalOf(late)
-  check(journalEvents(alphaJournal) and #journalEvents(alphaJournal) == 1, 'the shield waits in Alpha\'s journal')
+  check(journalEvents(alphaJournal) and #journalEvents(alphaJournal) == 1, 'the axe waits in Alpha\'s journal')
   emit('GameStateChanged', {newState = 37})
   who = 'Bravo'
   invs[94] = container({34834, 'Gud raider helm'})
@@ -323,14 +367,26 @@ local function scenario()
   n = #requests
   for _ = 1, 3 do tick() end
   check(shows(require('identity').MISMATCH), 'Bravo is paused on Alpha\'s key: ' .. panelText())
+  check(#requests == n, 'nothing goes out for Bravo on Alpha\'s key')
+  -- Save & connect checks the new key at once; that check is Bravo's first request.
+  local bravoFrom, first = #requests, nil
+  hold = function(r) if not first and withKey(keys.bravo)(r) then first = r; return true end end
+  paste(keys.bravo)
+  waitFor('Bravo\'s first request', function() return first ~= nil end)
+  hold = nil
+  render()
+  local hub
+  during, hub, kept = panelText(), hubText(), journals()
   deliver(late); render()
-  for _ = 1, 3 do tick() end
+  check(panelText() == during and hubText() == hub, 'Alpha\'s late reply leaves Bravo\'s panel and settings as they were: '
+    .. panelText() .. ' / ' .. hubText())
+  check(same(journals(), kept), 'and changes no journal')
   local alphaSlot = journals()[alphaJournal]
   check(alphaSlot and alphaSlot.sealed and #alphaSlot.events == 1 and alphaSlot.events[1][2] == 34828,
-    'Alpha\'s late acknowledgement leaves the shield in Alpha\'s sealed journal')
-  check(#requests == n, 'nothing goes out for Bravo on Alpha\'s key')
-  local bravoFrom = #requests
-  paste(keys.bravo)
+    'the axe stays in Alpha\'s sealed journal')
+  deliver(first); render()
+  check(first.path == STATUS and hubText():find('Connected as Synthetic second', 1, true) and not shows(require('identity').MISMATCH),
+    'Bravo\'s own connection check still lands: ' .. panelText())
   waitFor('Bravo\'s helm at the picker', function()
     return #sentSince(bravoFrom, function(r) return carries(r, nil, 34834) and r.delivered end) > 0
       and holds(inspect('scratch'), 'plugin-items.json', 'synthetic2', 34834)
@@ -343,22 +399,29 @@ local function scenario()
     'the picker files none of Alpha\'s items under Bravo')
   check(not holds(saved, 'plugin-items.json', 'synthetic', 34834), 'nor Bravo\'s under Alpha')
 
-  -- 4. Alpha back, now on the home picker with a key of its own there.
+  -- 4. Alpha back, now on the home picker with a key of its own there. Home is the control save
+  -- for step 7: live evidence of a mace and a hatchet ticks their goals there.
   emit('GameStateChanged', {newState = 10}); who = 'Alpha'
-  invs[94] = container({1205, 'Bronze dagger'})
+  invs[94] = container({1205, 'Bronze dagger'}, {1420, 'Iron mace'}, {1359, 'Rune hatchet'})
   emit('GameStateChanged', {newState = 30})
   for _ = 1, 2 do tick() end
   check(shows(require('identity').MISMATCH), 'Alpha is paused on Bravo\'s key')
   local homeFrom = #requests
   pick('home'); paste(keys.alphaHome)
-  waitFor('Alpha\'s dagger at the home picker', function()
-    return holds(inspect('home'), 'plugin-items.json', 'synthetic', 1205)
+  waitFor('Alpha\'s items at the home picker', function()
+    local home = inspect('home')
+    return holds(home, 'plugin-items.json', 'synthetic', 1205) and completed(home, 'synthetic', MACE)
+      and completed(home, 'synthetic', HATCHET)
   end)
+  check(true, 'live evidence of the mace and the hatchet ticks their goals in the control save')
   for _, r in ipairs(sentSince(homeFrom, function(r) return r.server == 'home' end)) do
     check(not carries(r, alphaJournal, 34828), 'the home picker never gets the scratch journal')
   end
-  check(not holds(inspect('home'), 'plugin-items.json', 'synthetic', 34828), 'nor the shield it holds')
+  check(not holds(inspect('home'), 'plugin-items.json', 'synthetic', 34828), 'nor the axe it holds')
   check(journals()[alphaJournal] ~= nil, 'the scratch journal waits on disk')
+  invs[94] = container({1205, 'Bronze dagger'})
+  emit('InventoryUpdated', {})
+  for _ = 1, 3 do tick() end
 
   -- 5. Back on scratch with Alpha's key: the sealed journal drains there and is deleted.
   local backFrom = #requests
@@ -368,53 +431,78 @@ local function scenario()
   check(#drained > 0 and drained[1].server == 'scratch' and drained[1].headers.Authorization == 'Bearer ' .. keys.alpha,
     'the journal drains to scratch under Alpha\'s key')
   check(not values.itemJournals or not values.itemJournals:find(alphaJournal, 1, true), 'and leaves the journal list')
+  for _, r in ipairs(sentSince(backFrom, function(r) return r.server == 'scratch' end)) do
+    check(not carries(r, nil, 1420) and not carries(r, nil, 1359), 'scratch never gets the home journal\'s mace or hatchet')
+  end
 
-  -- 6a. A reply that never comes: the plugin times out, retries and recovers; when the stuck
-  -- reply finally lands it changes nothing.
+  -- 6a. A reply that never comes: the plugin times out and retries. The stuck reply lands while
+  -- the retry is still out, and changes nothing; the retry then lands as usual.
   for _ = 1, 3 do tick() end
   local stuck
   hold = function(r) if not stuck and r.path == REPORT and body(r).position.z == 48 then stuck = r; return true end end
   sq.z = 48
   waitFor('a report from z=48', function() return stuck ~= nil end)
   hold = nil
-  local before = panelText()
-  yield({op = 'partner', x = 50, z = 51})
+  yield({op = 'partner', x = 50, z = 52})
   waitFor('the stuck report to time out', function() return shows('Can\'t reach the picker') end, 40)
-  n = #requests
-  waitFor('a retried report from z=48', function()
-    return #sentSince(n, function(r) return r.path == REPORT and body(r).position.z == 48 and r.delivered end) > 0
-  end)
+  local retry
+  hold = function(r) if not retry and r.path == REPORT and body(r).position.z == 48 then retry = r; return true end end
+  waitFor('a retried report from z=48', function() return retry ~= nil end)
+  hold = nil
   render()
-  fresh, seq = panelText(), values.sequence
-  check(fresh ~= before and not shows('Can\'t reach'), 'the retry brings the partner\'s new chunk: ' .. fresh)
+  during, seq, kept = panelText(), values.sequence, journals()
   n = #requests
   deliver(stuck); render()
-  check(panelText() == fresh and #requests == n and values.sequence == seq, 'the timed-out reply changes nothing')
+  check(panelText() == during and same(journals(), kept) and #requests == n and values.sequence == seq,
+    'the timed-out reply, landing while the retry is out, changes nothing: ' .. panelText())
+  deliver(retry); render()
+  check(shows('Synthetic third: Chunk 12852') and not shows('Can\'t reach'), 'the retry still lands, with the partner\'s new chunk: ' .. panelText())
 
-  -- 6b. The picker goes away and comes back: reports fail, the panel says so, and the item worn
-  -- meanwhile arrives once it is back.
-  yield({op = 'stop', server = 'scratch'})
-  invs[94] = container({1205, 'Bronze dagger'}, {34832, 'Gud raider axe'})
-  emit('InventoryUpdated', {})
-  n = #requests
-  waitFor('reports to fail', function()
-    return #sentSince(n, function(r) return r.reply.responseCode == 0 end) >= 2 and shows('Can\'t reach the picker; retrying')
-  end)
-  yield({op = 'start', server = 'scratch'})
-  waitFor('the axe at the restarted picker', function()
-    return not shows('Can\'t reach') and holds(inspect('scratch'), 'plugin-items.json', 'synthetic', 34832)
-  end, 200)
+  -- 6b. The picker goes away and comes back. While it is down Alpha puts a shield on and takes it
+  -- off again, so only the journal knows. After the restart the shield reaches the picker as a
+  -- journal event, not in the worn snapshot, and leaves the plugin's storage once acknowledged.
+  -- With `reloaded`, the plugin also reloads before the picker returns.
+  local function offline(item, name, reloaded)
+    yield({op = 'stop', server = 'scratch'})
+    local from = #requests
+    invs[94] = container({1205, 'Bronze dagger'}, {item, name})
+    emit('InventoryUpdated', {})
+    waitFor('the ' .. name .. ' in Alpha\'s journal', function() return journalHas(item) end)
+    invs[94] = container({1205, 'Bronze dagger'})
+    emit('InventoryUpdated', {})
+    waitFor('reports to fail', function()
+      return #sentSince(from, function(r) return r.reply.responseCode == 0 end) >= 2 and shows('Can\'t reach the picker; retrying')
+    end)
+    if reloaded then
+      reload()
+      check(journalHas(item), 'the ' .. name .. ' survives a plugin reload in storage')
+      for _ = 1, 3 do tick() end
+    end
+    yield({op = 'start', server = 'scratch'})
+    waitFor('the ' .. name .. ' at the restarted picker', function()
+      return not shows('Can\'t reach') and holds(inspect('scratch'), 'plugin-items.json', 'synthetic', item)
+    end, 200)
+    local arrived = sentSince(from, function(r) return r.delivered and r.reply.responseCode == 200 and carries(r, nil, item) end)
+    check(#arrived > 0, 'the ' .. name .. ' arrives as a journal event' .. (reloaded and ' after a reload' or ''))
+    for _, r in ipairs(sentSince(from, function(r) return r.reply.responseCode == 200 end)) do
+      check(not wornIn(r, item), 'and never in the worn snapshot')
+    end
+    waitFor('the ' .. name .. ' to leave the plugin\'s storage', function() return not journalHas(item) end)
+  end
+  offline(34832, 'Gud raider shield', false)
+  offline(46845, 'Rune full helm + 3', true)
 
-  -- 7. Beta and unknown-world reports: evidence goes to the picker's beta and unknown journals
-  -- and nothing in the save's state changes.
+  -- 7. Beta and unknown-world reports: evidence goes to the picker's beta and unknown journals,
+  -- and the goals that the same live evidence ticked at home stay open here.
   for _ = 1, 5 do tick() end
   local baseline = inspect('scratch')
+  check(not completed(baseline, 'synthetic', MACE) and not completed(baseline, 'synthetic', HATCHET), 'both goals start open on scratch')
   checkbox('beta', true)
-  invs[94] = container({1205, 'Bronze dagger'}, {34832, 'Gud raider axe'}, {34838, 'Gud raider legs'})
+  invs[94] = container({1205, 'Bronze dagger'}, {1420, 'Iron mace'})
   emit('InventoryUpdated', {})
   n = #requests
-  waitFor('the legs in the beta journal', function()
-    return holds(inspect('scratch'), 'plugin-item-journal-beta.json', 'synthetic', 34838)
+  waitFor('the mace in the beta journal', function()
+    return holds(inspect('scratch'), 'plugin-item-journal-beta.json', 'synthetic', 1420)
   end)
   local betaReports = sentSince(n, function(r) return r.path == REPORT end)
   local skills = false
@@ -425,6 +513,7 @@ local function scenario()
   check(skills, 'a beta report carried levels')
   for _ = 1, 3 do tick() end
   local after = inspect('scratch')
+  check(not completed(after, 'synthetic', MACE), 'beta evidence of the mace leaves its goal open')
   local ok, where = same(baseline.state, after.state)
   check(ok, 'beta reports leave the save\'s state as it was (first difference at ' .. tostring(where) .. ')')
   ok, where = same(baseline.sidecars['plugin-items.json'], after.sidecars['plugin-items.json'])
@@ -435,36 +524,38 @@ local function scenario()
   for _ = 1, 2 do tick() end
   check(shows('Couldn\'t read the beta world setting'), 'an unreadable beta setting pauses reports')
   n = #requests
-  invs[94] = container({1205, 'Bronze dagger'}, {34840, 'Gud raider boots'})
+  invs[94] = container({1205, 'Bronze dagger'}, {1359, 'Rune hatchet'})
   emit('InventoryUpdated', {})
   for _ = 1, 4 do tick() end
   check(#requests == n, 'nothing goes out while the setting can\'t be read')
   local unknownEvent = false
   for _, j in pairs(journals()) do
-    for _, e in ipairs(j.events) do if e[2] == 34840 and e[4] == 'unknown' then unknownEvent = true end end
+    for _, e in ipairs(j.events) do if e[2] == 1359 and e[4] == 'unknown' then unknownEvent = true end end
   end
-  check(unknownEvent, 'the boots are journalled for an unknown world')
+  check(unknownEvent, 'the hatchet is journalled for an unknown world')
   invs[94] = container({1205, 'Bronze dagger'})
   emit('InventoryUpdated', {})
   for _ = 1, 4 do tick() end
   broken['get:beta'] = nil
   checkbox('beta', false)
-  waitFor('the boots in the unknown-world journal', function()
-    return holds(inspect('scratch'), 'plugin-item-journal-unknown.json', 'synthetic', 34840)
+  waitFor('the hatchet in the unknown-world journal', function()
+    return holds(inspect('scratch'), 'plugin-item-journal-unknown.json', 'synthetic', 1359)
   end)
   for _ = 1, 3 do tick() end
   after = inspect('scratch')
+  check(not completed(after, 'synthetic', HATCHET), 'unknown-world evidence of the hatchet leaves its goal open')
   ok, where = same(baseline.state, after.state)
   check(ok, 'unknown-world evidence leaves the state as it was (first difference at ' .. tostring(where) .. ')')
-  check(not holds(after, 'plugin-items.json', 'synthetic', 34840) and not holds(after, 'plugin-items.json', 'synthetic', 34838),
+  check(not holds(after, 'plugin-items.json', 'synthetic', 1359) and not holds(after, 'plugin-items.json', 'synthetic', 1420),
     'neither beta nor unknown items reach the live evidence')
 
   check(#logs == 0, 'no event handler failed: ' .. table.concat(logs, ' | '))
   return #checks .. ' checks over ' .. #requests .. ' plugin requests: world hop, character hop, two pickers, '
-    .. 'timeout and restart, beta and unknown worlds'
+    .. 'timeout, restart and reload, beta and unknown worlds against a live control'
 end
 
 local co = coroutine.create(scenario)
+for name in pairs(package.loaded) do preloaded[name] = true end
 require('main')
 function step(input)
   local ok, out = coroutine.resume(co, json.decode(input))

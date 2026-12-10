@@ -29,8 +29,9 @@ function insideScratch(directory) {
   assert.ok(relative && !relative.startsWith('..') && !path.isAbsolute(relative), 'Scratch child requires a fresh subdirectory');
 }
 
-// spec: {members: [{id, name}], provision: [member ids to make a plugin key for]}. A restart on
-// the same directory provisions nothing: the picker keeps its key hashes in its own save.
+// spec: {members: [{id, name}], provision: [member ids to make a plugin key for], goals: [task ids
+// of item goals to put in the save]}. A restart on the same directory provisions nothing: the
+// picker keeps its key hashes and tasks in its own save.
 async function serve(directory, port, spec) {
   insideScratch(directory);
   const origin = `http://127.0.0.1:${port}`;
@@ -64,12 +65,15 @@ async function serve(directory, port, spec) {
   process.on('disconnect', () => { void stop(); });
   process.on('SIGTERM', () => { void stop(); });
   process.on('SIGINT', () => { void stop(); });
+  // An item goal in the save is what live item evidence ticks on its own.
+  const initialState = createGroupState(spec.members.map(member => ({ ...member, unlocked: ['12850'] })));
+  for (const id of spec.goals ?? []) initialState.tasks.push({ id, category: 'BiS', label: 'Synthetic Obtain goal' });
   try {
     app = await createServer({
       dataDir: path.join(directory, 'save'), host: '127.0.0.1', port,
       loopbackPort: undefined, publicOrigin: undefined, predictionPrewarm: false,
       definitions, taskMap: {},
-      initialState: createGroupState(spec.members.map(member => ({ ...member, unlocked: ['12850'] }))),
+      initialState,
       packsDir: path.join(directory, 'packs'), gameDataDir: path.join(directory, 'game-data'),
       mapAssetsDir: path.join(directory, 'map-assets'),
       resourcesRoot: path.join(directory, 'resources'), worldImagesRoot: path.join(directory, 'world-images'),
