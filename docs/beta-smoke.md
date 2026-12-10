@@ -127,16 +127,19 @@ panel has no chunk state and most steps below can't pass.
     same command.
     - Expect: while it is down the panel says `Can't reach the picker; retrying`. After the
       restart it returns to the chunk within about 3 minutes, with nothing to press. The
-      item shows on the picker's plugin page under Explorer 1, tagged as beta, although
-      you are no longer wearing it.
+      item shows in Explorer 1's review on the picker's plugin page, although you are no
+      longer wearing it. It is listed under **Items**, either as a match or under
+      `Not matched to tasks yet`, and the review is marked as beta (the tag can sit on the
+      review heading rather than beside the item).
     - If not: say what the panel showed, how long it took, and whether the item arrived.
 13. **Relog keeps settings.** Change the border colour and collapse the panel, then log
     out to the lobby and back in.
     - Expect: the same colour, still collapsed, same position. Settings still shows
       `Personal key: saved, ends …` and the beta box still ticked.
     - If not: list what reset.
-14. **Character switch.** Log out, then log in on B without pasting a key.
-    - Expect: the panel says `Key saved on another character; save this character's own
+14. **Character switch.** Log out, then log in on B without pasting a key. The panel is
+    still collapsed from step 13 and shows only `!`: press **+** to expand it.
+    - Expect: the expanded panel says `Key saved on another character; save this character's own
       key in Settings`. Nothing of A's (chunk, partners, roll) shows. The beta box is still
       ticked. Paste key B and **Save & connect**: `Connected as Explorer 2`.
     - If not: type out what B's panel showed before and after the save.
@@ -146,17 +149,19 @@ panel has no chunk state and most steps below can't pass.
     paste key A, press **Save & connect** and wait for `Connected as Explorer 1`. Then equip
     a different item and keep it on.
     - Expect: within about 2 minutes, on the picker's plugin page, each item appears only
-      under its own character (B's under Explorer 2, A's under Explorer 1), tagged as beta.
-      Nothing is ticked.
+      in its own character's review (B's under Explorer 2, A's under Explorer 1), as a match
+      or under `Not matched to tasks yet`, and each review is marked as beta. Nothing is
+      ticked.
     - If not: name the item and the character it showed under.
 
 ## Second pass
 
 Switch interface mode, then put things back as they were at step 1:
 
-- Log in on A. If the panel says `Key saved on another character`, paste key A, press
+- Log in on A. Press **+** first if the panel is collapsed, so you can read it. If it says
+  `Key saved on another character`, paste key A, press
   **Save & connect** and wait for `Connected as Explorer 1` before going on.
-- Press **+** if the panel is collapsed, and **Show panel** on the Home page if it is hidden.
+- Press **Show panel** on the Home page if it is hidden.
 
 Run steps 1 to 9 again. Steps 10 to 15 only need one mode unless something looked
 different.

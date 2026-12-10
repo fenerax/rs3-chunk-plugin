@@ -88,8 +88,8 @@ export function build({ pluginDir = path.join(repo, 'plugins', 'chunk-picker'), 
     }
   }
   mkdirSync(out, { recursive: true });
-  // A smoke-test zip never shares the Hub zip's name, so one can't be mistaken for the other.
-  const zip = path.join(out, `chunk-picker-${version.replaceAll('.', '')}${localOnly ? '-local-only' : ''}.zip`);
+  // A smoke-test or beta zip never shares the Hub zip's name, so one can't be mistaken for the other.
+  const zip = path.join(out, `chunk-picker-${version.replaceAll('.', '')}${localOnly ? '-local-only' : allowLocal ? '-allow-local' : ''}.zip`);
   writeFileSync(zip, zipFiles(list.map(rel => ({ name: rel, data: rel === 'plugin.json' ? manifestData : readFileSync(path.join(pluginDir, rel)) }))));
   return { zip, warnings, files: list };
 }
@@ -135,6 +135,7 @@ export function parseArgs(args) {
     } else options[arg] = true;
   }
   if (positional.length > 1) throw new Refusal(`One output directory, not ${positional.length}`);
+  if (options['--allow-local'] && options['--local-only']) throw new Refusal('Use --allow-local or --local-only, not both');
   return { outDir: positional[0], version: options['--version'], allowLocal: !!options['--allow-local'], localOnly: !!options['--local-only'] };
 }
 

@@ -117,13 +117,15 @@ test('loopback means the parsed hostname is 127.0.0.1, ::1 or localhost, nothing
   refused({ pluginDir: plugin({}, { ...hosted, urls: { production: 'https://picker.example.com', other: 'http://localhost.example.test' } }) }, /must use HTTPS: other/);
 });
 
-test('a smoke-test zip has its own name, so it never overwrites or passes for the Hub zip', () => {
+test('smoke-test and beta zips have their own names, so neither overwrites or passes for the Hub zip', () => {
   const both = plugin({}, { ...hosted, urls: { scratch: 'http://127.0.0.1:8950', production: 'https://picker.example.com' } });
   const dir = out(), options = { pluginDir: both, repoDir: path.join(work, 'repo'), outDir: dir, version: '0.1.0' };
   const smoke = build({ ...options, localOnly: true }), hub = build(options);
   assert.equal(path.basename(smoke.zip), 'chunk-picker-010-local-only.zip');
   assert.equal(path.basename(hub.zip), 'chunk-picker-010.zip');
-  assert.deepEqual(readdirSync(dir).sort(), ['chunk-picker-010-local-only.zip', 'chunk-picker-010.zip']);
+  const beta = build({ ...options, allowLocal: true });
+  assert.equal(path.basename(beta.zip), 'chunk-picker-010-allow-local.zip');
+  assert.deepEqual(readdirSync(dir).sort(), ['chunk-picker-010-allow-local.zip', 'chunk-picker-010-local-only.zip', 'chunk-picker-010.zip']);
   assert.deepEqual(Object.keys(JSON.parse(unzip(smoke.zip)['plugin.json']).urls), ['scratch']);
 });
 
@@ -131,7 +133,8 @@ test('the command line refuses unknown options, so a typo never builds a zip', (
   assert.deepEqual(parseArgs(['outdir', '--version', '1.0.0', '--local-only']), { outDir: 'outdir', version: '1.0.0', allowLocal: false, localOnly: true });
   for (const [args, pattern] of [[['outdir', '--version', '1.0.0', '--local-onyl'], /Unknown option --local-onyl/],
     [['outdir', '--version'], /--version needs a value/], [['outdir', '--version', '--local-only'], /--version needs a value/],
-    [['outdir', 'other', '--version', '1.0.0'], /One output directory/], [['outdir', '--local-only', '--local-only'], /given twice/]]) {
+    [['outdir', 'other', '--version', '1.0.0'], /One output directory/], [['outdir', '--local-only', '--local-only'], /given twice/],
+    [['outdir', '--allow-local', '--local-only'], /not both/]]) {
     assert.throws(() => parseArgs(args), error => error instanceof Refusal && pattern.test(error.message), args.join(' '));
   }
   const version = JSON.parse(readFileSync(new URL('../plugins/chunk-picker/plugin.json', import.meta.url))).version;
