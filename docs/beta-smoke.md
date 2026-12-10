@@ -24,7 +24,8 @@ Do all of this before the game client loads the new build.
    and open **More → Game plugin**. Leave **Plugin testing mode** off for both: this picker
    is the one that keeps evidence.
 2. **Fresh keys.** Create one plugin key for Explorer 1 (key A) and one for Explorer 2
-   (key B). Keep them in a text editor; never paste a key into a picker you care about.
+   (key B). Keep them in a text editor. They work only on this picker, so a slip sends
+   nothing anywhere else.
 3. **Nothing else reachable.** Stop any picker of your own on port 8789, then open
    `http://127.0.0.1:8789` in a browser: it must fail to load.
 4. **Build without real servers.** From the plugin checkout:
